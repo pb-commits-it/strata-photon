@@ -164,35 +164,59 @@ bool iq512f_ok(int type) {
     const Tr tr = traits(type);
     const Tr t8 = traits(kTQ8_K);
     if (tr.has_dot() && t8.has_from_float() && iq512f_supported(type)) {
-        constexpr int n = 2560, rows = 24, nt = 3;
-        const size_t rb = row_size_of(type, n), nb = (size_t) n / 256, bb = rb / nb;
-        std::vector<uint8_t> w((size_t) 2 * rows * rb);
+        constexpr int ns[] = {512, 2560};
+        constexpr int rows = 40;
+        constexpr int widths[] = {1, 2, 3, 4, 6, 8, 9, 12};
+        constexpr int nt_max = 12;
+        constexpr std::pair<int, int> spans[] = {{0, rows}, {1, rows}, {rows - 1, rows}, {7, 8}};
         uint32_t seed = 4711u + (uint32_t) type;
         auto rnd = [&seed] { seed = seed * 1664525u + 1013904223u; return seed >> 8; };
-        for (auto& b : w) b = (uint8_t) rnd();
-        for (int r = 0; r < 2 * rows; ++r)
-            for (size_t k = 0; k < nb; ++k) { uint8_t* d = &w[(size_t) r * rb + k * bb]; d[0] = 0x66; d[1] = 0x2e; }
-        std::vector<std::vector<uint8_t>> act(nt, std::vector<uint8_t>(row_size_of(kTQ8_K, n)));
-        const void* ap[nt];
-        for (int t = 0; t < nt; ++t) {
-            std::vector<float> x(n);
-            for (auto& v : x) v = ((float) (rnd() % 2001) - 1000.f) * 0.001f;
-            t8.from_float(x.data(), act[(size_t) t].data(), n);
-            ap[t] = act[(size_t) t].data();
-        }
-        std::vector<float> got((size_t) nt * rows), want((size_t) nt * rows);
-        float* fp[nt];
-        for (int t = 0; t < nt; ++t) fp[t] = &got[(size_t) t * rows];
-        iq512_fused_gu_rows(type, w.data(), rb, (size_t) rows * rb, n, ap, nt, fp, 0, rows);
-        for (int t = 0; t < nt; ++t)
-            for (int r = 0; r < rows; ++r) {
-                float g = 0.f, u = 0.f;
-                tr.dot(n, &g, w.data() + (size_t) r * rb, ap[t]);
-                tr.dot(n, &u, w.data() + (size_t) rows * rb + (size_t) r * rb, ap[t]);
-                want[(size_t) t * rows + r] = (g / (1.f + std::exp(-g))) * u;
+        ok = true;
+        for (int n : ns) {
+            const size_t rb = row_size_of(type, n), nb = (size_t) n / 256, bb = rb / nb;
+            std::vector<uint8_t> w((size_t) 2 * rows * rb);
+            for (auto& b : w) b = (uint8_t) rnd();
+            for (int r = 0; r < 2 * rows; ++r) {
+                for (size_t k = 0; k < nb; ++k) {
+                    uint8_t* d = &w[(size_t) r * rb + k * bb];
+                    const uint16_t d_fp16 = (uint16_t) (0x2c00u + (((unsigned) r * 29u + (unsigned) k * 11u) & 0x07ffu));
+                    d[0] = (uint8_t) (d_fp16 & 0xffu);
+                    d[1] = (uint8_t) (d_fp16 >> 8);
+                }
             }
-        ok = std::memcmp(got.data(), want.data(), got.size() * sizeof(float)) == 0;
-        if (!ok) std::fprintf(stderr, "strata: the fused 512-bit gate/up rows of type %d differ from this ggml-cpu's dot: not used\n", type);
+            std::vector<std::vector<uint8_t>> act((size_t) nt_max, std::vector<uint8_t>(row_size_of(kTQ8_K, n)));
+            const void* ap[nt_max];
+            for (int t = 0; t < nt_max; ++t) {
+                std::vector<float> x(n);
+                for (auto& v : x) v = ((float) (rnd() % 2001) - 1000.f) * 0.001f;
+                t8.from_float(x.data(), act[(size_t) t].data(), n);
+                ap[t] = act[(size_t) t].data();
+            }
+            for (int nt : widths) {
+                for (const auto [r0, r1] : spans) {
+                    std::vector<float> got((size_t) nt * rows, -777.0f), want((size_t) nt * rows, -777.0f);
+                    float* fp[nt_max];
+                    for (int t = 0; t < nt; ++t) fp[t] = &got[(size_t) t * rows];
+                    iq512_fused_gu_rows(type, w.data(), rb, (size_t) rows * rb, n, ap, nt, fp, r0, r1);
+                    for (int t = 0; t < nt; ++t)
+                        for (int r = r0; r < r1; ++r) {
+                            float g = 0.f, u = 0.f;
+                            tr.dot(n, &g, w.data() + (size_t) r * rb, ap[t]);
+                            tr.dot(n, &u, w.data() + (size_t) rows * rb + (size_t) r * rb, ap[t]);
+                            want[(size_t) t * rows + r] = (g / (1.f + std::exp(-g))) * u;
+                        }
+                    if (std::memcmp(got.data(), want.data(), got.size() * sizeof(float)) != 0) {
+                        std::fprintf(stderr,
+                                     "strata: the fused 512-bit gate/up rows of type %d differ from this ggml-cpu's dot (n=%d, nt=%d, r0=%d, r1=%d): not used\n",
+                                     type, n, nt, r0, r1);
+                        ok = false;
+                        break;
+                    }
+                }
+                if (!ok) break;
+            }
+            if (!ok) break;
+        }
     }
     memo[type] = ok;
     return ok;
@@ -252,6 +276,20 @@ bool native_experts_available() noexcept { return true; }
 bool iq512_supported(int type) noexcept {
     return type == 16 || type == 17 || type == 18 || type == 21 || type == 22;
 }
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+bool zen5_iq_asm_supported() noexcept {
+#if defined(__x86_64__) && defined(__ELF__) && defined(STRATA_HAVE_ZEN5_IQ_ASM)
+    static const bool ok = cpu_avx512_ok() && cpu_vnni_ok() && cpu_avx2_ok() && [] {
+        const char* e = std::getenv("STRATA_NO_ZEN5_ASM");
+        return e == nullptr || e[0] == '\0' || std::atoi(e) == 0;
+    }();
+    return ok;
+#else
+    return false;
+#endif
+}
+#endif
 
 bool iq256_supported(int type) noexcept {
     return type == 16 || type == 17 || type == 18 || type == 21 || type == 22 || type == 23;
@@ -525,12 +563,25 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
         iq512_reference_gu_rows(23, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
         return;
     }
-    // 0.2.12, OPT-IN (N): STRATA_IQ512_FUSED_MAX=M (default 0 = off) sums the gate and up rows of an IQ3_XXS / IQ3_S / IQ2_S expert (types
-    // STRATA_IQ512_FUSED_TYPES, default 18,21,22) for 2..M tokens in ggml-cpu's order, in one pass over the activations (iq512_fused_gu_rows, checked
-    // once against this ggml).  Each token's rows are then what ggml's one-token dot gives it, whatever the group, instead of the 16-lane sums of the
-    // default rows: different rounding (N), measured 1.27-1.34x the default rows at 2-3 tokens on Zen 4 and a loss at one token (so one token keeps ggml's dot).
-    static const int fused_max = [] { const char* e = std::getenv("STRATA_IQ512_FUSED_MAX"); return e ? std::atoi(e) : 0; }();
-    if (fused_max >= 2 && avx512 && nt >= 2 && nt <= fused_max && f.tail_off == 0 && f.gu_type > 0 && f.gu_type < 32) {
+    // Enable single-pass fused Gate+Up (`iq512_fused_gu_rows`) from `nt >= 1..8` (STRATA_IQ512_FUSED_MIN=1,
+    // STRATA_IQ512_FUSED_MAX=8, unless STRATA_DEFAULTS=026 keeps 0.2.12's opt-in default).  `iq512_fused_gu_rows`
+    // matches ggml-cpu's AVX2 single-token dot bit for bit (`iq512f_ok` verifies 0.000 ULP parity at startup across
+    // widths and row spans) while loading `act` once and pairing rows through 2-plane VBMI LUTs + Zen 5 assembly.
+    static const int fused_min = [] {
+        const char* e = std::getenv("STRATA_IQ512_FUSED_MIN");
+        if (e) return std::atoi(e);
+        const char* d026 = std::getenv("STRATA_DEFAULTS");
+        if (d026 && std::strcmp(d026, "026") == 0) return 2;
+        return 1;
+    }();
+    static const int fused_max = [] {
+        const char* e = std::getenv("STRATA_IQ512_FUSED_MAX");
+        if (e) return std::atoi(e);
+        const char* d026 = std::getenv("STRATA_DEFAULTS");
+        if (d026 && std::strcmp(d026, "026") == 0) return 0;
+        return 8;
+    }();
+    if (fused_min >= 1 && fused_max >= fused_min && avx512 && nt >= fused_min && nt <= fused_max && f.tail_off == 0 && f.gu_type > 0 && f.gu_type < 32) {
         static const unsigned fused_types = [] {
             unsigned m = 0;
             const char* e = std::getenv("STRATA_IQ512_FUSED_TYPES");
@@ -545,7 +596,10 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
             }
             return m;
         }();
-        if (((fused_types >> f.gu_type) & 1u) && iq512f_supported(f.gu_type) && iq512f_ok(f.gu_type)) {
+        const int t_min = (f.gu_type == 22 && !iq512_gather_on() && !cpu_vbmi_ok() && std::getenv("STRATA_IQ512_FUSED_MIN") == nullptr)
+                              ? std::max(2, fused_min)
+                              : fused_min;
+        if (nt >= t_min && ((fused_types >> f.gu_type) & 1u) && iq512f_supported(f.gu_type) && iq512f_ok(f.gu_type)) {
             iq512_fused_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
             return;
         }

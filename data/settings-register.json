@@ -14251,6 +14251,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_IQ512_FUSED_MIN",
+   "backends": [
+    "cpu"
+   ],
+   "reads": [
+    {
+     "file": "src/kernels/cpu/native_expert.cpp",
+     "line": 599,
+     "backend": "cpu",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "1",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "default",
+   "owner": "kernels/cpu",
+   "note": "Minimum token count for single-pass AVX-512 fused Gate+Up dispatch (default 1 on Zen 5 / AVX-512 VBMI).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_IQ512_FUSED_TYPES",
    "backends": [
     "cpu"
@@ -21986,6 +22014,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_NO_IQ512_VBMI",
+   "backends": [
+    "cpu"
+   ],
+   "reads": [
+    {
+     "file": "src/kernels/cpu/iq_avx512.cpp",
+     "line": 117,
+     "backend": "cpu",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "rollback",
+   "owner": "kernels/cpu",
+   "note": "Disables 2-plane lattice AVX-512 VBMI LUT decoders in src/kernels/cpu/iq_avx512.cpp [src/kernels/cpu/iq_avx512.cpp:117].",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_NO_KFD_SETTLE",
    "backends": [
     "cuda-hip"
@@ -22560,6 +22616,34 @@
    "status": "research",
    "owner": "kernels/cpu",
    "note": "[auto] not documented for users; code default not readable from the call",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NO_ZEN5_ASM",
+   "backends": [
+    "cpu"
+   ],
+   "reads": [
+    {
+     "file": "src/kernels/cpu/native_expert.cpp",
+     "line": 284,
+     "backend": "cpu",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "rollback",
+   "owner": "kernels/cpu",
+   "note": "Disables Zen 5 AVX-512 VNNI 2-row fused Gate+Up assembly kernel and falls back to C++ AVX-512 intrinsics [src/kernels/cpu/zen5_iq_asm.S:1].",
    "retire_after": "",
    "retired_in": ""
   },
