@@ -902,6 +902,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_ARENA_CHUNK_SLEEP_MS",
+   "backends": [
+    "cpu",
+    "cuda",
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "include/strata/core/nvme_pacer.hpp",
+     "line": 24,
+     "backend": "core",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "Optional per-chunk sleep (ms) between GGUF expert shard reads in load_experts_gguf (default 0).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_ARENA_FALLBACK_RESIDENT",
    "backends": [
     "cuda-hip"
@@ -1044,6 +1074,36 @@
    "status": "research",
    "owner": "core",
    "note": "[auto] not documented for users; code default not readable from the call",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_ARENA_MAX_NVME_C",
+   "backends": [
+    "cpu",
+    "cuda",
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "include/strata/core/nvme_pacer.hpp",
+     "line": 20,
+     "backend": "core",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": "67.5",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "default",
+   "owner": "core",
+   "note": "Linux /sys/class/hwmon NVMe temperature ceiling (C) with 1.5 C hysteresis during GGUF expert arena reads (default 67.5; <=0 disables).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -28926,6 +28986,34 @@
    "status": "opt-in",
    "owner": "program",
    "note": "[reviewed] Experimental, off by default --pool-cores option, documented. [notes-022-cores.md:33]",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POOL_MWAITX",
+   "backends": [
+    "cpu"
+   ],
+   "reads": [
+    {
+     "file": "src/kernels/cpu/pool.cpp",
+     "line": 76,
+     "backend": "cpu",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "24000",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "default",
+   "owner": "kernels/cpu",
+   "note": "AMD MONITORX/MWAITX cycle timeout for parked CPU expert pool workers (default 24000; 0 disables).",
    "retire_after": "",
    "retired_in": ""
   },

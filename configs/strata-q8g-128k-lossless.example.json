@@ -1,0 +1,41 @@
+{
+  "schema": "strata-photon/launch-profile/v1",
+  "model": {
+    "repository": "rSalone/Qwen3.8-Flash-Next-GSQ-RCO-uncensored-q8g-GGUF",
+    "quantization": "IQ3_S",
+    "served_model_id": "qwen3.8-flash-next-q8g-iq3_s",
+    "expert_arena_gib": 46.84,
+    "gguf_path": "./models/Qwen3.8-Flash-Next-GSQ-RCO-uncensored-q8g-IQ3_S-00001-of-00002.gguf",
+    "pack_dir": "./models/pack-q8g-iq3s"
+  },
+  "hardware_profile": {
+    "gpu": "12 GB RTX 5070 (GDDR7, sm_120)",
+    "cpu": "AMD Ryzen 7 9700X (8C/16T Zen 5, AVX-512 VBMI/VNNI)",
+    "ram_gib": 64,
+    "storage": "2 TB NVMe SSD (unheatsinked)"
+  },
+  "server": {
+    "bind_host": "127.0.0.1",
+    "bind_port": 8091,
+    "ctx_len": 131072,
+    "draft_mode": "mtp",
+    "arithmetic": "lossless_0ulp"
+  },
+  "environment": {
+    "STRATA_IQ512_FUSED_MIN": "1",
+    "STRATA_IQ512_FUSED_MAX": "8",
+    "STRATA_IQ512_FUSED_TYPES": "18,21,22",
+    "STRATA_POOL_MWAITX": "24000",
+    "STRATA_ARENA_MAX_NVME_C": "72.0",
+    "STRATA_ARENA_CHUNK_SLEEP_MS": "0"
+  },
+  "thermal_guard": {
+    "arena_load_cap_c": 72.0,
+    "arena_hysteresis_c": 1.5,
+    "runtime_soft_pace_c": 80.0,
+    "runtime_hard_stop_c": 84.0,
+    "cpu_hard_stop_c": 88.0,
+    "gpu_hard_stop_c": 82.0,
+    "min_mem_available_mib": 2048
+  }
+}

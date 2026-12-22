@@ -60,16 +60,47 @@ uint64_t umwait_cycles() {
     }();
     return c;
 }
-unsigned umwait_state() {
+[[maybe_unused]] unsigned umwait_state() {
     static const unsigned s = [] { const char* e = std::getenv("STRATA_POOL_UMWAIT_C02"); return e && *e == '1' ? 0u : 1u; }();
     return s;   // 1 = C0.1 (light), 0 = C0.2
 }
 // STRATA_POOL_UMWAIT_ESC=<TSC cycles> (experimental): an escalating wait - C0.1 for the first cycles of a park, C0.2 after
 // (a wait that has lasted that long is a GPU phase, a draft or a prompt read, where a slower wake costs little).
-uint64_t umwait_escalate() {
+[[maybe_unused]] uint64_t umwait_escalate() {
     static const uint64_t c = [] { const char* e = std::getenv("STRATA_POOL_UMWAIT_ESC"); return e ? (uint64_t) (std::max)(0LL, std::atoll(e)) : (uint64_t) 0; }();
     return c;
 }
+
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__) && !defined(__APPLE__)
+uint32_t mwaitx_cycles() noexcept {
+    static const uint32_t cyc = []() noexcept -> uint32_t {
+        const char* e = std::getenv("STRATA_POOL_MWAITX");
+        const long long ask = (e != nullptr && e[0] != '\0') ? std::atoll(e) : 24000LL;
+        if (ask <= 0) return 0u;
+        uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
+        asm volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000000u));
+        if (eax < 0x80000001u) return 0u;
+        asm volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000001u));
+        if (((ecx >> 29) & 1u) == 0u) return 0u;
+        const uint32_t c = (uint32_t) std::min<long long>(ask, 200000LL);
+        std::fprintf(stderr, "strata cpu pool: AMD MONITORX/MWAITX hardware park active (%u cycles; STRATA_POOL_MWAITX=0 disables)\n", c);
+        return c;
+    }();
+    return cyc;
+}
+
+inline void amd_monitorx_mwaitx(const void* addr, const std::atomic<uint32_t>& word, uint32_t expected, uint32_t cycles) noexcept {
+    uint64_t rax_a = (uint64_t) (uintptr_t) addr;
+    uint32_t rcx_z = 0u, rdx_z = 0u;
+    asm volatile(".byte 0x0f, 0x01, 0xfa" : : "a"(rax_a), "c"(rcx_z), "d"(rdx_z) : "memory");
+    if (word.load(std::memory_order_acquire) != expected) return;
+    // AMD APM Vol. 3 MWAITX (0F 01 FB): EAX = hint (0), ECX = extensions (bit 1 = enable EBX timer, bits [31:2] MBZ), EBX = cycle timeout.
+    uint32_t eax_h = 0u, ecx_ext = 2u, ebx_timer = cycles;
+    asm volatile(".byte 0x0f, 0x01, 0xfb" : : "a"(eax_h), "c"(ecx_ext), "b"(ebx_timer) : "memory");
+}
+#else
+inline uint32_t mwaitx_cycles() noexcept { return 0u; }
+#endif
 
 constexpr uint64_t pack_head(uint32_t epoch, uint32_t n, uint32_t i) {
     return ((uint64_t) epoch << 32) | ((uint64_t) n << 16) | (uint64_t) i;
@@ -982,7 +1013,8 @@ void ExpertPool::worker(int id) {
         // every 1024 pauses, so the spin itself is unchanged.
         const auto parked_at = std::chrono::steady_clock::now();
         uint32_t spins = 0;
-        const uint64_t um = umwait_cycles();
+        [[maybe_unused]] const uint64_t um = umwait_cycles();
+        [[maybe_unused]] const uint32_t mwx = mwaitx_cycles();
 #if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)   // MSVC proper: clang-cl (the Windows HIP build) has no WAITPKG intrinsics by default
         const uint64_t um_esc = umwait_escalate();
         const uint64_t um_t0 = um != 0 && um_esc != 0 ? __rdtsc() : 0;
@@ -997,6 +1029,12 @@ void ExpertPool::worker(int id) {
                 const unsigned st = um_esc != 0 ? (now - um_t0 < um_esc ? 1u : 0u) : umwait_state();
                 _umwait(st, now + um);
                 if ((++spins & 15u) != 0) continue;   // each wait is ~um cycles: look at the clock more often
+            } else
+#elif (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__) && !defined(__APPLE__)
+            if (mwx != 0u) {
+                amd_monitorx_mwaitx(&epoch_, epoch_, seen, mwx);
+                if (epoch_.load(std::memory_order_acquire) != seen) break;
+                if ((++spins & 15u) != 0u) continue;
             } else
 #endif
             {

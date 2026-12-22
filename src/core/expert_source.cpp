@@ -1,5 +1,6 @@
 // src/core/expert_source.cpp - the adapter.  See the header for the three clauses of the contract.
 #include "strata/core/expert_source.hpp"
+#include "strata/core/nvme_pacer.hpp"
 #include "strata/core/expert_nibble.hpp"
 #include "strata/core/conversation_memory.hpp"
 #include "strata/core/foresight_swap.hpp"
@@ -5865,6 +5866,11 @@ LoadStats load_experts_gguf(const std::string& gguf, uint8_t* dst, const strata:
 #else
     (void) unbuffered;
 #endif
+#if defined(__linux__)
+    const double arena_max_nvme_c = strata::core::arena_max_nvme_c_from_env();
+    const int arena_chunk_sleep_ms = strata::core::arena_chunk_sleep_ms_from_env();
+    strata::core::ArenaNvmePacer arena_pacer(arena_max_nvme_c, bad);
+#endif
     auto worker = [&]() {
         // #230: `fread` on a `FILE*`, as load_experts_ranges (#89): MSVC's `std::ifstream::read` splits a request
         // into 4095-byte freads, which took this path to 0.02 GiB/s on a Windows install without experts.bin.
@@ -5898,6 +5904,9 @@ LoadStats load_experts_gguf(const std::string& gguf, uint8_t* dst, const strata:
                 const uint64_t chunk = per[r] * 16;           // 16 experts per read
                 buf.resize((size_t) chunk);
                 for (uint64_t done = 0; done < total; done += chunk) {
+#if defined(__linux__)
+                    arena_pacer.wait_until_cool();
+#endif
                     const uint64_t n = std::min<uint64_t>(chunk, total - done);
                     // 64-bit seek: a shard is tens of GB
                     if (STRATA_FSEEK64(f, src + done) != 0) { bad = true; return; }
@@ -5906,6 +5915,12 @@ LoadStats load_experts_gguf(const std::string& gguf, uint8_t* dst, const strata:
                         const uint64_t e = done / per[r] + k;
                         std::memcpy(dst + dst_blob(l, (int64_t) e) + at[r], buf.data() + k * per[r], (size_t) per[r]);
                     }
+#if defined(__linux__)
+                    (void) ::posix_fadvise(::fileno(f), (off_t) (src + done), (off_t) n, POSIX_FADV_DONTNEED);
+                    if (arena_chunk_sleep_ms > 0) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(arena_chunk_sleep_ms));
+                    }
+#endif
                 }
             }
         }

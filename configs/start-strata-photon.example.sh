@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Path-neutral reference launcher for Strata Photon (128K context, q8g IQ3_S).
+# Expects caller-supplied paths via environment variables; never binds publicly by default.
+set -euo pipefail
+
+STRATA_BIN="${STRATA_BIN:-./build/cuda-compile/strata}"
+STRATA_MODEL_GGUF="${STRATA_MODEL_GGUF:-./models/Qwen3.8-Flash-Next-GSQ-RCO-uncensored-q8g-IQ3_S-00001-of-00002.gguf}"
+STRATA_PACK_DIR="${STRATA_PACK_DIR:-./models/pack-q8g-iq3s}"
+STRATA_HOST="${STRATA_HOST:-127.0.0.1}"
+STRATA_PORT="${STRATA_PORT:-8091}"
+STRATA_CTX="${STRATA_CTX:-131072}"
+
+# Zen 5 AVX-512 VBMI 2-plane lattice LUTs + 2-row fused Gate+Up ASM kernel (0.000 ULP)
+export STRATA_IQ512_FUSED_MIN="${STRATA_IQ512_FUSED_MIN:-1}"
+export STRATA_IQ512_FUSED_MAX="${STRATA_IQ512_FUSED_MAX:-8}"
+export STRATA_IQ512_FUSED_TYPES="${STRATA_IQ512_FUSED_TYPES:-18,21,22}"
+
+# AMD MONITORX/MWAITX hardware C-state worker parking (0 disables)
+export STRATA_POOL_MWAITX="${STRATA_POOL_MWAITX:-24000}"
+
+# Closed-loop Linux /sys/class/hwmon NVMe shard-load thermal cap (1.5 C hysteresis)
+export STRATA_ARENA_MAX_NVME_C="${STRATA_ARENA_MAX_NVME_C:-72.0}"
+export STRATA_ARENA_CHUNK_SLEEP_MS="${STRATA_ARENA_CHUNK_SLEEP_MS:-0}"
+
+if [[ ! -x "${STRATA_BIN}" ]]; then
+    printf 'error: STRATA_BIN not executable at %s\n' "${STRATA_BIN}" >&2
+    exit 1
+fi
+if [[ ! -f "${STRATA_MODEL_GGUF}" ]]; then
+    printf 'error: STRATA_MODEL_GGUF not found at %s\n' "${STRATA_MODEL_GGUF}" >&2
+    exit 1
+fi
+
+exec "${STRATA_BIN}" \
+    --model "${STRATA_MODEL_GGUF}" \
+    --pack "${STRATA_PACK_DIR}" \
+    --ctx "${STRATA_CTX}" \
+    --host "${STRATA_HOST}" \
+    --port "${STRATA_PORT}" \
+    "$@"
