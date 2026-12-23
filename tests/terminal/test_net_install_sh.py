@@ -99,7 +99,8 @@ class DocumentedLines(unittest.TestCase):
         self.assertEqual(left, [])
 
     def test_the_readme_lines(self):
-        text = (ROOT / "README.md").read_text(encoding="utf-8")
+        readme = "README.upstream.md" if (ROOT / "README.upstream.md").exists() else "README.md"
+        text = (ROOT / readme).read_text(encoding="utf-8")
         self.assertIn("curl -fsSL --connect-timeout 15 --max-time 120 https://github.com/Niko1221/Strata/releases/latest/download/install.sh "
                       "-o install.sh && sh install.sh", text)
         self.assertIn("irm -TimeoutSec 120 https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex", text)

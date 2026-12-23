@@ -51,7 +51,8 @@ class VersionBump(unittest.TestCase):
 
     def test_the_documents_that_state_the_current_version_agree(self):
         self.assertIn("Version 0.2.15, engine 0.1.60.", (ROOT / "AGENTS.md").read_text(encoding="utf-8"))
-        for name in ("README.md", "README.de.md", "README.es.md", "README.fr.md", "README.ja.md", "README.pl.md", "README.pt-BR.md", "README.zh-CN.md"):
+        readme = "README.upstream.md" if (ROOT / "README.upstream.md").exists() else "README.md"
+        for name in (readme, "README.de.md", "README.es.md", "README.fr.md", "README.ja.md", "README.pl.md", "README.pt-BR.md", "README.zh-CN.md"):
             text = (ROOT / name).read_text(encoding="utf-8")
             self.assertRegex(text, r"Strata-0[.]2[.][0-9]+-", name)       # (the restyled READMEs state the app version through the download buttons; their owner moves them to the release)
             self.assertNotIn("Strata-0.2.2-", text, name)

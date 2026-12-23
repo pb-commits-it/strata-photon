@@ -50,6 +50,7 @@ static void write_text(const fs::path& p, const std::string& content) {
 
 int main(int argc, char** argv) {
     (void) argc;
+    (void) argv;
     // 1. Environment parsing defaults & overrides.
     CHECK(std::fabs(kDefaultArenaMaxNvmeC - 67.5) < 1e-9);
     CHECK(std::fabs(kArenaNvmeHysteresisC - 1.5) < 1e-9);
@@ -216,8 +217,10 @@ int main(int argc, char** argv) {
         pacer.wait_until_cool();
     }
 
+#if defined(__linux__)
     // 7. Synthetic Linux 6.x/7.x `/sys/dev/block/<maj>:<min>` -> `.../nvme/nvme0/hwmon1` resolution:
     // verifies direct `hwmon<N>` controller children are found while ignoring a second hotter NVMe drive.
+    // Guarded to Linux because directory/symlink names `pci0000:00` and `259:2` contain `:` (illegal on Windows NTFS).
     {
         const fs::path fake_sys = root / "fake_sys";
         const fs::path part_dir = fake_sys / "devices" / "pci0000:00" / "nvme" / "nvme0" / "nvme0n1" / "nvme0n1p2";
@@ -234,6 +237,7 @@ int main(int argc, char** argv) {
         fs::create_directories(block_dir);
         std::error_code sec;
         fs::create_directory_symlink(part_dir, block_dir / "259:2", sec);
+        CHECK(!sec);
         if (!sec) {
             const auto matched = resolve_nvme_hwmon_dirs_from_block_entry(block_dir / "259:2");
             CHECK(matched.size() == 1);
@@ -241,9 +245,11 @@ int main(int argc, char** argv) {
                 CHECK(std::fabs(read_nvme_hwmon_dir_c(matched[0]) - 62.5) < 1e-6);
             }
         }
+        if (g_fail == 0) {
+            std::printf("nvme_pacer_hysteresis_test: synthetic_linux_sysfs_case7=PASS\n");
+        }
     }
 
-#if defined(__linux__)
     if (argv != nullptr && argv[0] != nullptr) {
         // Also exercise live `/sys/dev/block` lookup on Linux without assuming root/tmpfs device type:
         // if "/home" or `argv[0]` resides on an NVMe partition, `matched` will be non-empty and readable.
