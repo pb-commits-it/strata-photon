@@ -18,8 +18,9 @@ export STRATA_IQ512_FUSED_TYPES="${STRATA_IQ512_FUSED_TYPES:-18,21,22}"
 # AMD MONITORX/MWAITX hardware C-state worker parking (0 disables)
 export STRATA_POOL_MWAITX="${STRATA_POOL_MWAITX:-24000}"
 
-# Closed-loop Linux /sys/class/hwmon NVMe shard-load thermal cap (1.5 C hysteresis)
+# Closed-loop Linux /sys/class/hwmon NVMe Composite shard-load thermal cap (1.5 C hysteresis, 15 s max pause before paced fallback)
 export STRATA_ARENA_MAX_NVME_C="${STRATA_ARENA_MAX_NVME_C:-72.0}"
+export STRATA_ARENA_MAX_PAUSE_SEC="${STRATA_ARENA_MAX_PAUSE_SEC:-15.0}"
 export STRATA_ARENA_CHUNK_SLEEP_MS="${STRATA_ARENA_CHUNK_SLEEP_MS:-0}"
 
 if [[ ! -x "${STRATA_BIN}" ]]; then

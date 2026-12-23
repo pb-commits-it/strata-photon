@@ -40,28 +40,28 @@ Serving [`rSalone/Qwen3.8-Flash-Next-GSQ-RCO-uncensored-q8g-GGUF`](https://huggi
 
 ## What Changed on Top of `Niko1221/Strata @ c775728`
 
-This fork ports strictly the standalone `~760`-line kernel and runtime patch set onto upstream `v0.2.15`:
+This fork ports strictly the standalone kernel and runtime patch set (`~1,300` added C++/ASM lines) onto upstream `v0.2.15`:
 
 ### 1. Zen 5 AVX-512 VBMI `2`-Plane Lattice Decoders & `2`-Row Fused Gate+Up Assembly (`0.000 ULP`)
 - **`src/kernels/cpu/iq_avx512.cpp` & `include/strata/kernels/cpu/iq_avx512.hpp`:**
-  - Compresses `IQ2_S` (`D8` lattice bytes `{0x08, 0x19, 0x2b}` at `2` bits/byte), `IQ3_XXS` (`E8` lattice bytes at `4` bits/byte), and `IQ3_S` (odd lattice magnitudes `{1..15}` at `4` bits/byte) into `.bss` `2`-plane AVX-512 VBMI `VPERMI2B` tables initialized once via `std::call_once` behind `cpu_vbmi_ok()` (`0` static constructors, verified by `tools/check_isa_guard.py`).
+  - Compresses `IQ2_S` (`D8` lattice bytes `{0x08, 0x19, 0x2b}` at `2` bits/byte), `IQ3_XXS` (`E8` lattice bytes at `4` bits/byte), and `IQ3_S` (odd lattice magnitudes `{1..15}` at `4` bits/byte) into `.bss` `2`-plane AVX-512 VBMI `VPERMI2B` tables initialized once via `std::call_once` behind `cpu_vbmi_ok()` and `has_bmi2()` (no new static constructors; `tools/check_isa_guard.py` passes with `0` violations).
   - Pairs `[Gate, Up]` superblock decoding with BMI2 `_pext_u64` high-bit extraction, cutting VBMI byte-permute lookups by `4x` (`IQ2_S`) and `2x` (`IQ3_XXS` / `IQ3_S`).
 - **`src/kernels/cpu/zen5_iq_asm.S` (`zen5_iq_gu_2r_nb_nt1_4_asm`):**
-  - Self-contained `272`-line System V x86-64 ELF AVX-512 VNNI kernel pairing two output rows across all `nb` superblocks (`nb = 10` for `n_embd = 2,560`) and `1..4` tokens per call (`5..8` tokens run as two zero-spill passes over the decoded `2,240 B` superblock array).
+  - Self-contained System V x86-64 ELF AVX-512 VNNI kernel pairing two output rows across all `nb` superblocks (`nb = 10` for `n_embd = 2,560`) and `1..4` tokens per call (`5..8` tokens run as two zero-spill passes over the decoded `2,240 B` superblock array).
   - Shares each `64 B` `Q8_K` activation load across four projections (`row0` Gate/Up, `row1` Gate/Up) while preserving `ggml-cpu`'s exact `8`-lane integer fold and horizontal float reduction (`0.000 ULP`, `std::memcmp == 0`).
 - **`src/kernels/cpu/native_expert.cpp`:**
   - Enables single-pass fused Gate+Up dispatch (`iq512_fused_gu_rows`) for `nt = 1..8` (`STRATA_IQ512_FUSED_MIN=1`, `STRATA_IQ512_FUSED_MAX=8`) with startup `0.000 ULP` self-verification across `n in {512, 2560}`, `nt in {1, 2, 3, 4, 6, 8, 9, 12}`, and even, odd, and single-row spans.
 
 ### 2. Closed-Loop Linux NVMe Shard Pacing & Page-Cache Eviction
 - **`include/strata/core/nvme_pacer.hpp` & `src/core/expert_source.cpp` (`load_experts_gguf`):**
-  - Background RAII `/sys/class/hwmon` `nvme` temperature monitor (`STRATA_ARENA_MAX_NVME_C`, default `67.5 °C`, `72.0 °C` in the `128K` launch profile) with a `1.5 °C` Schmitt-trigger deadband so worker threads pause shard reads cleanly if an NVMe sensor reaches the cap and resume once cooled by `1.5 °C`.
-  - Calls `posix_fadvise(..., POSIX_FADV_DONTNEED)` after every `16`-expert GGUF shard chunk so `46.84 GiB` of cold shard reads are evicted from the Linux page cache immediately instead of double-buffering against the resident host arena.
+  - Background RAII `/sys/class/hwmon` `nvme` Composite (`temp1_input`) temperature monitor (`STRATA_ARENA_MAX_NVME_C`, default `67.5 °C`, `72.0 °C` in the `128K` launch profile; `<= 0` disables) scoped to the backing NVMe block device of the GGUF shards, with a `1.5 °C` Schmitt-trigger deadband, `stderr` pause/resume diagnostics, and a bounded full-stop window (`STRATA_ARENA_MAX_PAUSE_SEC`, default `15.0 s`) that degrades gracefully to per-chunk sleep pacing (`25 ms/chunk`) so an ambiently warm SSD never stalls model loading indefinitely.
+  - Calls `posix_fadvise(..., POSIX_FADV_DONTNEED)` after every `16`-expert GGUF shard chunk on Linux so `46.84 GiB` of cold shard reads are evicted from the OS page cache immediately instead of double-buffering against the resident host arena (consequently, a second cold process start re-reads shards from SSD rather than page cache).
 - **`configs/`:**
   - Path-neutral reference configuration (`configs/strata-q8g-128k-lossless.example.json`), launcher (`configs/start-strata-photon.example.sh`), and software telemetry guard (`configs/nvme-thermal-guard.example.py`).
 
 ### 3. AMD `MONITORX` / `MWAITX` Hardware Worker Parking
 - **`src/kernels/cpu/pool.cpp`:**
-  - Probes CPUID leaf `0x80000001` `ECX[29]` (`MWAITX`) on Linux x86-64 and parks idle `ExpertPool` workers in hardware C-state via `MONITORX` (`0F 01 FA`) / `MWAITX` (`0F 01 FB`) armed directly on `&epoch_` (`STRATA_POOL_MWAITX`, default `24,000` cycles; `0` disables).
+  - Probes CPUID leaf `0x80000001` `ECX[29]` (`MWAITX`) on non-Apple x86-64 GCC/Clang builds and parks idle `ExpertPool` workers in hardware C-state via `MONITORX` (`0F 01 FA`) / `MWAITX` (`0F 01 FB`) armed directly on `&epoch_` (`STRATA_POOL_MWAITX`, default `24,000` cycles; `0` disables).
 
 ---
 
@@ -71,19 +71,19 @@ This fork ports strictly the standalone `~760`-line kernel and runtime patch set
 
 All figures below were recorded on one `12 GB RTX 5070`, `Ryzen 7 9700X`, `64 GB DDR5`, and one unheatsinked `2 TB NVMe SSD` serving [`rSalone/Qwen3.8-Flash-Next-GSQ-RCO-uncensored-q8g-GGUF`](https://huggingface.co/rSalone/Qwen3.8-Flash-Next-GSQ-RCO-uncensored-q8g-GGUF) (`IQ3_S`, `128K` context). Full methodology, distributions, and SHA-256 log provenance are documented in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
 
-| Metric (real-use multi-day logs) | Prior `0.4.0` | Strata Photon | Observed Outcome |
+| Metric (real-use multi-day logs) | Prior `0.4.0` | `0.23.0` Photon Testbed *(these patches + unpublished `0.23.0` runtime changes)* | Observed Outcome |
 | --- | ---: | ---: | --- |
-| **Long-prompt reading (`>= 4,096` prompt tokens)** | `2,385 tok/s` median (`n = 247`, best `2,710`) | **`2,708 tok/s` median** (`n = 156`, best `3,186`) | **`~14%` faster** median prompt reading (`+13.5%`) |
+| **Long-prompt reading (`>= 4,096` prompt tokens)** | `2,385 tok/s` median (`n = 247`, best `2,710`) | **`2,708 tok/s` median** (`n = 156`, best `3,186`) | **`~14%` faster** median prompt reading (`+13.5%` on the `0.23.0` testbed) |
 | **Real-use decode (`>= 128` generated tokens)** | `85.8 tok/s` median (`77.5–100.1` p10–p90, `n = 1,217`) | **`75.4 tok/s` median** (`68.0–86.6` p10–p90, `n = 1,864`) | **Lower median** across uncontrolled workloads (no decode speedup claimed) |
 | **MTP speculative draft acceptance** | `66.3%` (`595,106 / 897,919`, `1,325` req) | **`68.3%`** (`922,245 / 1,351,223`, `2,051` req) | `+2.0` percentage points in real use |
 | **5-day unheatsinked NVMe temperature (`131,705` samples)** | `61.9 °C` med · `77.9 °C` peak (`0.2% >= 75 °C`) | **`61.9 °C` med · `68.9 °C` p95 · `78.9 °C` peak** | **Stayed under its cap without needing to slow down** (`0% >= 80 °C` pace, `0` thermal stops) |
-| **Fused Gate+Up arithmetic parity vs `ggml-cpu`** | `0.000 ULP` | **`0.000 ULP`** (`std::memcmp == 0`) | Bit-identical across `IQ2_S`, `IQ3_XXS`, `IQ3_S` (`nt = 1..12`) |
+| **Fused Gate+Up arithmetic parity vs `ggml-cpu` *(verified on this `v0.2.15` fork)*** | not measured *(default multi-token rows rounded differently)* | **`0.000 ULP`** (`std::memcmp == 0` on this fork) | Bit-identical across `IQ2_S`, `IQ3_XXS`, `IQ3_S` (`nt = 1..12`) |
 
 ### What Worked — and What Did Not
-- **Where it won:** Long-prompt prefill reading (`>= 4,096` tokens) improved by **`~14%` at the median** (`2,708` vs `2,385 tok/s`) while maintaining `0.000 ULP` bit parity with `ggml-cpu`. Over five days (`Nov 23–28`, `131,705` telemetry samples), the unheatsinked `2 TB NVMe SSD` stayed in the `60s °C` (`61.9 °C` median, `68.9 °C` p95, `78.9 °C` peak) and never reached the `80.0 °C` pacing point or `84.0 °C` stop.
+- **Where it won:** On the `0.23.0 Photon` testbed against stock `0.4.0`, long-prompt prefill reading (`>= 4,096` tokens) improved by **`~14%` at the median** (`2,708` vs `2,385 tok/s`). On this clean `v0.2.15` fork, the ported Zen 5 AVX-512 VBMI/VNNI fused Gate+Up kernels are CPU-verified at **`0.000 ULP` bit parity** against `ggml-cpu` (`154/154` CTest targets passing). Over five days (`Nov 23–28`, `131,705` telemetry samples), the unheatsinked `2 TB NVMe SSD` ran at **`61.9 °C` median** (`68.9 °C` p95, `78.9 °C` transient peak) and never reached the `80.0 °C` pacing point or `84.0 °C` stop.
 - **Where it did not win (decode):** Typical real-use decode throughput was **lower** (`75.4 tok/s` median across `1,864` requests vs `85.8 tok/s` across `1,217` requests). Because the two multi-day runs served different uncontrolled real workloads and context lengths, this is not a controlled A/B decode benchmark, and **no decode speedup is implied**.
 - **Thermal & memory caveats:** The runtime guard's `80 °C` soft-pace and `84 °C` hard-stop thresholds sat above an earlier `75 °C` target (`54` of `131,705` samples, `0.04%`, fell between `75.0 °C` and `78.9 °C`). Across the five-day run, `4` of `9` process stops were low-memory safety exits when host `MemAvailable` dipped under `2,048 MiB` alongside the `46.84 GiB` arena (`5` were deliberate `SIGTERM` stops; `0` were thermal stops). System telemetry disk-write and swap counters are host-wide rather than per-process.
-- **Provenance note:** This repository ports the standalone Zen 5 AVX-512 VBMI/VNNI assembly, closed-loop NVMe thermal pacing + `POSIX_FADV_DONTNEED`, and `MONITORX`/`MWAITX` patches cleanly onto upstream `Niko1221/Strata` `v0.2.15` (`c775728`), whereas the preserved Nov 23–28 logs ran those patches inside a private `0.23.0` experimental runtime testbed.
+- **Provenance note (`0.23.0` testbed logs vs clean `v0.2.15` port):** The `~14%` long-prompt reading gain and five-day thermal trace above were measured on a private `0.23.0` experimental runtime testbed that carried both these patches and ~`100K` lines of another developer's unpublished experimental changes, compared against `0.4.0`. This public repository ports strictly the standalone Zen 5 AVX-512 VBMI/VNNI assembly, closed-loop NVMe thermal pacing + `POSIX_FADV_DONTNEED`, and `MONITORX`/`MWAITX` patches onto clean upstream `Niko1221/Strata` `v0.2.15` (`c775728`); this exact `v0.2.15` tree is CPU-verified (`0.000 ULP` bit-identical parity, `154/154` CTest targets, `0` ISA-guard violations, offline `sm_86;120` CUDA build) and has not yet been benchmarked end-to-end on GPU in isolation.
 
 ---
 

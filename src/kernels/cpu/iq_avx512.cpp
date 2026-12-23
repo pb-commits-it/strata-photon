@@ -104,11 +104,26 @@ void init_vbmi_grids() noexcept {
     }
 }
 
+bool has_bmi2() noexcept {
+    static const bool ok = [] {
+#if defined(_MSC_VER)
+        int r[4];
+        __cpuidex(r, 7, 0);
+        return ((r[1] >> 8) & 1) != 0;   // BMI2 (PEXT/PDEP)
+#else
+        unsigned a = 0, b = 0, c = 0, d = 0;
+        __cpuid_count(7, 0, a, b, c, d);
+        return ((b >> 8) & 1u) != 0;
+#endif
+    }();
+    return ok;
+}
+
 bool iq_vbmi_grid_on() noexcept {
     static const bool on = [] {
         const char* v = std::getenv("STRATA_NO_IQ512_VBMI");
         if (v != nullptr && v[0] != '\0' && std::atoi(v) != 0) return false;
-        if (!cpu_vbmi_ok() || gather) return false;
+        if (!cpu_vbmi_ok() || !has_bmi2() || gather) return false;
         std::call_once(g_vbmi_grids_once, init_vbmi_grids);
         return true;
     }();
@@ -1134,7 +1149,7 @@ STRATA_IQ_NOINLINE void gu_fused_dots(const uint8_t* blob, size_t gu_row, size_t
     int r = r0;
 #if defined(__x86_64__) && defined(__ELF__) && defined(STRATA_HAVE_ZEN5_IQ_ASM)
     if constexpr (TY == 18 || TY == 21 || TY == 22) {
-        if (nb <= 16 && iq_vbmi_grid_on() && zen5_iq_asm_supported()) {
+        if (nb >= 1 && nb <= 16 && iq_vbmi_grid_on() && zen5_iq_asm_supported()) {
             Zen5Gu2rSuperblock sb_arr[16];
             alignas(64) float acc0[8 * 16];
             alignas(64) float acc1[8 * 16];

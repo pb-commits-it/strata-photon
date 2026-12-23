@@ -911,7 +911,7 @@
    "reads": [
     {
      "file": "include/strata/core/nvme_pacer.hpp",
-     "line": 24,
+     "line": 34,
      "backend": "core",
      "fn": "getenv"
     }
@@ -1087,7 +1087,7 @@
    "reads": [
     {
      "file": "include/strata/core/nvme_pacer.hpp",
-     "line": 20,
+     "line": 30,
      "backend": "core",
      "fn": "getenv"
     }
@@ -1104,6 +1104,36 @@
    "status": "default",
    "owner": "core",
    "note": "Linux /sys/class/hwmon NVMe temperature ceiling (C) with 1.5 C hysteresis during GGUF expert arena reads (default 67.5; <=0 disables).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_ARENA_MAX_PAUSE_SEC",
+   "backends": [
+    "cpu",
+    "cuda",
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "include/strata/core/nvme_pacer.hpp",
+     "line": 40,
+     "backend": "core",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": "15.0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "default",
+   "owner": "core",
+   "note": "Maximum continuous NVMe thermal pause duration (seconds) during GGUF shard loading before switching to per-chunk sleep pacing (default 15.0; <=0 paces immediately).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -22081,7 +22111,7 @@
    "reads": [
     {
      "file": "src/kernels/cpu/iq_avx512.cpp",
-     "line": 117,
+     "line": 122,
      "backend": "cpu",
      "fn": "getenv"
     }

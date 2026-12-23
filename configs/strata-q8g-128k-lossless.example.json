@@ -27,11 +27,14 @@
     "STRATA_IQ512_FUSED_TYPES": "18,21,22",
     "STRATA_POOL_MWAITX": "24000",
     "STRATA_ARENA_MAX_NVME_C": "72.0",
+    "STRATA_ARENA_MAX_PAUSE_SEC": "15.0",
     "STRATA_ARENA_CHUNK_SLEEP_MS": "0"
   },
   "thermal_guard": {
     "arena_load_cap_c": 72.0,
     "arena_hysteresis_c": 1.5,
+    "arena_max_pause_sec": 15.0,
+    "arena_paced_fallback_ms": 25,
     "runtime_soft_pace_c": 80.0,
     "runtime_hard_stop_c": 84.0,
     "cpu_hard_stop_c": 88.0,

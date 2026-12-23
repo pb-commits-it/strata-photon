@@ -5869,7 +5869,13 @@ LoadStats load_experts_gguf(const std::string& gguf, uint8_t* dst, const strata:
 #if defined(__linux__)
     const double arena_max_nvme_c = strata::core::arena_max_nvme_c_from_env();
     const int arena_chunk_sleep_ms = strata::core::arena_chunk_sleep_ms_from_env();
-    strata::core::ArenaNvmePacer arena_pacer(arena_max_nvme_c, bad);
+    const double arena_max_pause_sec = strata::core::arena_max_pause_sec_from_env();
+    const auto arena_max_pause_ms = std::chrono::milliseconds(
+        arena_max_pause_sec > 0.0 ? (long long) (arena_max_pause_sec * 1000.0) : 0LL);
+    strata::core::ArenaNvmePacer arena_pacer(
+        arena_max_nvme_c, bad, "/sys/class/hwmon",
+        std::chrono::milliseconds(500), std::chrono::milliseconds(50),
+        arena_max_pause_ms, strata::core::kDefaultPacedFallbackSleepMs, gguf);
 #endif
     auto worker = [&]() {
         // #230: `fread` on a `FILE*`, as load_experts_ranges (#89): MSVC's `std::ifstream::read` splits a request
@@ -5917,8 +5923,9 @@ LoadStats load_experts_gguf(const std::string& gguf, uint8_t* dst, const strata:
                     }
 #if defined(__linux__)
                     (void) ::posix_fadvise(::fileno(f), (off_t) (src + done), (off_t) n, POSIX_FADV_DONTNEED);
-                    if (arena_chunk_sleep_ms > 0) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(arena_chunk_sleep_ms));
+                    const int eff_sleep_ms = arena_pacer.effective_chunk_sleep_ms(arena_chunk_sleep_ms);
+                    if (eff_sleep_ms > 0) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(eff_sleep_ms));
                     }
 #endif
                 }

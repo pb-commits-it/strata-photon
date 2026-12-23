@@ -39,7 +39,8 @@ void iq512_fused_gu_rows(int type, const uint8_t* blob, size_t gu_row, size_t up
 void q50_512_down_rows(const uint8_t* w, size_t row_bytes, int n, const void* const* hq, int nt, float* const* out, int r0, int r1);
 
 /// Whether hand-written Zen 5 x86-64 ELF assembly kernels (zen5_iq_asm.S) may run on this CPU
-/// (AVX-512 F/BW/VL/DQ/VNNI/VBMI + AVX2/FMA/F16C, unless STRATA_NO_ZEN5_ASM=1).  Defined in baseline ISA code.
+/// (cpu_avx512_ok() [F/BW/VL/VNNI/VBMI] && cpu_vnni_ok() [+DQ] && cpu_avx2_ok() [AVX2/FMA/F16C],
+/// unless STRATA_NO_ZEN5_ASM=1).  Defined in baseline ISA code.
 bool zen5_iq_asm_supported() noexcept;
 
 }  // namespace strata::kernels::cpu

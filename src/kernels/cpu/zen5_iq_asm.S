@@ -89,6 +89,10 @@
 .hidden zen5_iq_gu_2r_nb_nt1_4_asm
 .type zen5_iq_gu_2r_nb_nt1_4_asm, @function
 zen5_iq_gu_2r_nb_nt1_4_asm:
+    // Defensive guard against nb <= 0; caller (`gu_fused_dots`) stays in AVX-512 state so `vzeroupper`
+    // is omitted intentionally (no legacy SSE transition penalty on Zen 4/5 or AVX-512 caller frames).
+    test            ecx, ecx
+    jle             .Lnb_ret
     vpxord          zmm24, zmm24, zmm24
     vxorps          zmm4,  zmm4,  zmm4
     vxorps          zmm5,  zmm5,  zmm5
@@ -262,6 +266,7 @@ zen5_iq_gu_2r_nb_nt1_4_asm:
     vmovaps         zmmword ptr [rdi + 64],  zmm5
     vmovaps         zmmword ptr [rdi + 128], zmm6
     vmovaps         zmmword ptr [rdi + 192], zmm7
+.Lnb_ret:
     ret
 .size zen5_iq_gu_2r_nb_nt1_4_asm, .-zen5_iq_gu_2r_nb_nt1_4_asm
 
