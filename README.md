@@ -40,7 +40,7 @@ Serving [`rSalone/Qwen3.8-Flash-Next-GSQ-RCO-uncensored-q8g-GGUF`](https://huggi
 
 ## What Changed on Top of `Niko1221/Strata @ c775728`
 
-This fork ports strictly the standalone kernel and runtime patch set (`~1,300` added C++/ASM lines) onto upstream `v0.2.15`:
+This fork ports strictly the standalone kernel and runtime patch set (`~1,300` added kernel/runtime C++/ASM lines; `~2,300` added lines total including tests, reference configs, and ISA-guard tooling) onto upstream `v0.2.15`:
 
 ### 1. Zen 5 AVX-512 VBMI `2`-Plane Lattice Decoders & `2`-Row Fused Gate+Up Assembly (`0.000 ULP`)
 - **`src/kernels/cpu/iq_avx512.cpp` & `include/strata/kernels/cpu/iq_avx512.hpp`:**
@@ -61,7 +61,7 @@ This fork ports strictly the standalone kernel and runtime patch set (`~1,300` a
 
 ### 3. AMD `MONITORX` / `MWAITX` Hardware Worker Parking
 - **`src/kernels/cpu/pool.cpp`:**
-  - Probes CPUID leaf `0x80000001` `ECX[29]` (`MWAITX`) on non-Apple x86-64 GCC/Clang builds and parks idle `ExpertPool` workers in hardware C-state via `MONITORX` (`0F 01 FA`) / `MWAITX` (`0F 01 FB`) armed directly on `&epoch_` (`STRATA_POOL_MWAITX`, default `24,000` cycles; `0` disables).
+  - Probes CPUID leaf `0x80000001` `ECX[29]` (`MWAITX`) on non-Apple x86-64 GCC/Clang builds and parks idle `ExpertPool` workers in hardware C-state via `MONITORX` (`0F 01 FA`) / `MWAITX` (`0F 01 FB`) armed directly on `&epoch_` (`STRATA_POOL_MWAITX`, default `24,000` cycles; `0` disables). On Zen 5, `pool_stress` exercises `ExpertPool` dispatch with `AMD MONITORX/MWAITX hardware park active (24000 cycles)`, whereas `pool_test` is one of the 6 skipped CTest targets (requiring a local `experts.bin` pack) and no standalone package-power or hardware C-state residency counter test is claimed here.
 
 ---
 
@@ -73,17 +73,17 @@ All figures below were recorded on one `12 GB RTX 5070`, `Ryzen 7 9700X`, `64 GB
 
 | Metric (real-use multi-day logs) | Prior `0.4.0` | `0.23.0` Photon Testbed *(these patches + unpublished `0.23.0` runtime changes)* | Observed Outcome |
 | --- | ---: | ---: | --- |
-| **Long-prompt reading (`>= 4,096` prompt tokens)** | `2,385 tok/s` median (`n = 247`, best `2,710`) | **`2,708 tok/s` median** (`n = 156`, best `3,186`) | **`~14%` faster** median prompt reading (`+13.5%` on the `0.23.0` testbed) |
+| **Long-prompt reading (`>= 4,096` prompt tokens)** | `2,385 tok/s` median (`n = 247`, best `2,710`) | **`2,708 tok/s` median** (`2,709` even-`n` midpoint, `n = 156`, best `3,186`) | **`~14%` faster** median prompt reading (`+13.5%` / `+13.6%` on the `0.23.0` testbed) |
 | **Real-use decode (`>= 128` generated tokens)** | `85.8 tok/s` median (`77.5–100.1` p10–p90, `n = 1,217`) | **`75.4 tok/s` median** (`68.0–86.6` p10–p90, `n = 1,864`) | **Lower median** across uncontrolled workloads (no decode speedup claimed) |
 | **MTP speculative draft acceptance** | `66.3%` (`595,106 / 897,919`, `1,325` req) | **`68.3%`** (`922,245 / 1,351,223`, `2,051` req) | `+2.0` percentage points in real use |
 | **5-day unheatsinked NVMe temperature (`131,705` samples)** | `61.9 °C` med · `77.9 °C` peak (`0.2% >= 75 °C`) | **`61.9 °C` med · `68.9 °C` p95 · `78.9 °C` peak** | **Stayed under its cap without needing to slow down** (`0% >= 80 °C` pace, `0` thermal stops) |
 | **Fused Gate+Up arithmetic parity vs `ggml-cpu` *(verified on this `v0.2.15` fork)*** | not measured *(default multi-token rows rounded differently)* | **`0.000 ULP`** (`std::memcmp == 0` on this fork) | Bit-identical across `IQ2_S`, `IQ3_XXS`, `IQ3_S` (`nt = 1..12`) |
 
 ### What Worked — and What Did Not
-- **Where it won:** On the `0.23.0 Photon` testbed against stock `0.4.0`, long-prompt prefill reading (`>= 4,096` tokens) improved by **`~14%` at the median** (`2,708` vs `2,385 tok/s`). On this clean `v0.2.15` fork, the ported Zen 5 AVX-512 VBMI/VNNI fused Gate+Up kernels are CPU-verified at **`0.000 ULP` bit parity** against `ggml-cpu` (`154/154` CTest targets passing). Over five days (`Nov 23–28`, `131,705` telemetry samples), the unheatsinked `2 TB NVMe SSD` ran at **`61.9 °C` median** (`68.9 °C` p95, `78.9 °C` transient peak) and never reached the `80.0 °C` pacing point or `84.0 °C` stop.
+- **Where it won:** On the `0.23.0 Photon` testbed against stock `0.4.0`, long-prompt prefill reading (`>= 4,096` tokens) improved by **`~14%` at the median** (`2,708` lower-middle / `2,709` even-`n` midpoint vs `2,385 tok/s`, `+13.5%` / `+13.6%`). On this clean `v0.2.15` fork, the ported Zen 5 AVX-512 VBMI/VNNI fused Gate+Up kernels are CPU-verified at **`0.000 ULP` bit parity** against `ggml-cpu` (`148` of `154` CTest targets pass and `6` skip — requiring local GGUF weights or an optional `ggml` fork — with `0` failures). Over five days (`Nov 23–28`, `131,705` telemetry samples), the unheatsinked `2 TB NVMe SSD` ran at **`61.9 °C` median** (`44.9–78.9 °C` span, `68.9 °C` p95, `78.9 °C` transient peak) and never reached the `80.0 °C` pacing point or `84.0 °C` stop.
 - **Where it did not win (decode):** Typical real-use decode throughput was **lower** (`75.4 tok/s` median across `1,864` requests vs `85.8 tok/s` across `1,217` requests). Because the two multi-day runs served different uncontrolled real workloads and context lengths, this is not a controlled A/B decode benchmark, and **no decode speedup is implied**.
 - **Thermal & memory caveats:** The runtime guard's `80 °C` soft-pace and `84 °C` hard-stop thresholds sat above an earlier `75 °C` target (`54` of `131,705` samples, `0.04%`, fell between `75.0 °C` and `78.9 °C`). Across the five-day run, `4` of `9` process stops were low-memory safety exits when host `MemAvailable` dipped under `2,048 MiB` alongside the `46.84 GiB` arena (`5` were deliberate `SIGTERM` stops; `0` were thermal stops). System telemetry disk-write and swap counters are host-wide rather than per-process.
-- **Provenance note (`0.23.0` testbed logs vs clean `v0.2.15` port):** The `~14%` long-prompt reading gain and five-day thermal trace above were measured on a private `0.23.0` experimental runtime testbed that carried both these patches and ~`100K` lines of another developer's unpublished experimental changes, compared against `0.4.0`. This public repository ports strictly the standalone Zen 5 AVX-512 VBMI/VNNI assembly, closed-loop NVMe thermal pacing + `POSIX_FADV_DONTNEED`, and `MONITORX`/`MWAITX` patches onto clean upstream `Niko1221/Strata` `v0.2.15` (`c775728`); this exact `v0.2.15` tree is CPU-verified (`0.000 ULP` bit-identical parity, `154/154` CTest targets, `0` ISA-guard violations, offline `sm_86;120` CUDA build) and has not yet been benchmarked end-to-end on GPU in isolation.
+- **Provenance note (`0.23.0` testbed logs vs clean `v0.2.15` port):** The `~14%` long-prompt reading gain and five-day thermal trace above were measured on a private `0.23.0` experimental runtime testbed that carried both these patches and ~`100K` lines of another developer's unpublished experimental changes, compared against `0.4.0`. This public repository ports strictly the standalone Zen 5 AVX-512 VBMI/VNNI assembly, closed-loop NVMe thermal pacing + `POSIX_FADV_DONTNEED`, and `MONITORX`/`MWAITX` patches onto clean upstream `Niko1221/Strata` `v0.2.15` (`c775728`); this exact `v0.2.15` tree is CPU-verified (`0.000 ULP` bit-identical parity, `148` of `154` CTest targets pass and `6` skip — requiring local GGUF weights or an optional `ggml` fork — with `0` failures, `0` ISA-guard violations, offline `sm_86;120` CUDA build) and has not yet been benchmarked end-to-end on GPU in isolation.
 
 ---
 
@@ -140,4 +140,4 @@ See [`configs/start-strata-photon.example.sh`](configs/start-strata-photon.examp
 
 - **Upstream repository & releases:** [`Niko1221/Strata`](https://github.com/Niko1221/Strata) by **Niko Veit** ([`@coldniko`](https://x.com/coldniko))
 - **Upstream guides (`v0.2.15`):** [Documentation index](docs/README.md) · [Install guide](docs/INSTALL.md) · [Build from source](docs/SOURCE_INSTALL.md) · [Models](docs/MODELS.md) · [How Strata works](docs/HOW_IT_WORKS.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
-- **License:** Released under the [MIT License](LICENSE) (`Copyright (c) 2026 Niko1221 and the Strata contributors`).
+- **License:** Code released under the [MIT License](LICENSE) (`Copyright (c) 2026 Niko1221 and the Strata contributors`); embedded SVG diagram fonts (`Instrument Serif`, `Inter Tight`, `IBM Plex Mono`) licensed under the [SIL Open Font License 1.1](assets/FONTS.md).
