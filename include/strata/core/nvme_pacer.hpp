@@ -76,31 +76,24 @@ inline bool is_nvme_hwmon_dir(const std::filesystem::path& dir) noexcept {
     return bool(nf >> nm) && nm == "nvme";
 }
 
-#if defined(__linux__)
-/// Resolves `file_path` via `stat(2)` `st_dev` -> `/sys/dev/block/<maj>:<min>` ancestry to any
-/// `nvme` hwmon directories belonging specifically to the backing NVMe controller, so unrelated
-/// drives do not throttle a GGUF load. Returns empty on virtual/overlay filesystems or non-NVMe disks.
-inline std::vector<std::filesystem::path> resolve_backing_nvme_hwmon_dirs(const std::string& file_path) noexcept {
+/// Walks upward from a `/sys/dev/block/<maj>:<min>` entry's canonical device path to locate any
+/// `nvme` hwmon directories belonging to that specific NVMe controller. Handles both modern Linux
+/// 6.x/7.x direct controller children (`.../nvme/nvme0/hwmon1`) and older `.../hwmon/hwmonN` or
+/// `.../device/hwmon/hwmonN` sysfs layouts.
+inline std::vector<std::filesystem::path> resolve_nvme_hwmon_dirs_from_block_entry(
+    const std::filesystem::path& sys_block_entry) noexcept {
     std::vector<std::filesystem::path> out;
-    if (file_path.empty()) return out;
-    struct stat st {};
-    if (::stat(file_path.c_str(), &st) != 0) return out;
-    const unsigned maj = gnu_dev_major(st.st_dev);
-    const unsigned min = gnu_dev_minor(st.st_dev);
-    if (maj == 0) return out;
-
     std::error_code ec;
-    const std::filesystem::path sys_block =
-        std::filesystem::path("/sys/dev/block") / (std::to_string(maj) + ":" + std::to_string(min));
-    std::filesystem::path cur = std::filesystem::canonical(sys_block, ec);
+    std::filesystem::path cur = std::filesystem::canonical(sys_block_entry, ec);
     if (ec || cur.empty()) return out;
 
-    auto collect_hwmon_under = [&](const std::filesystem::path& holder) noexcept {
+    auto collect_hwmon_children = [&](const std::filesystem::path& holder, bool require_prefix) noexcept {
         std::error_code hec;
         std::filesystem::directory_iterator it(holder, hec);
         const std::filesystem::directory_iterator end;
         for (; !hec && it != end; it.increment(hec)) {
             const std::filesystem::path hp = it->path();
+            if (require_prefix && hp.filename().string().rfind("hwmon", 0) != 0) continue;
             if (is_nvme_hwmon_dir(hp)) {
                 out.push_back(hp);
             }
@@ -108,16 +101,34 @@ inline std::vector<std::filesystem::path> resolve_backing_nvme_hwmon_dirs(const 
     };
 
     for (int depth = 0; depth < 12 && !cur.empty() && cur != cur.root_path(); ++depth) {
-        if (std::filesystem::is_directory(cur / "hwmon", ec) && !ec) {
-            collect_hwmon_under(cur / "hwmon");
+        collect_hwmon_children(cur, true);
+        if (out.empty() && std::filesystem::is_directory(cur / "hwmon", ec) && !ec) {
+            collect_hwmon_children(cur / "hwmon", false);
         }
-        if (std::filesystem::is_directory(cur / "device" / "hwmon", ec) && !ec) {
-            collect_hwmon_under(cur / "device" / "hwmon");
+        if (out.empty() && std::filesystem::is_directory(cur / "device" / "hwmon", ec) && !ec) {
+            collect_hwmon_children(cur / "device" / "hwmon", false);
         }
         if (!out.empty()) break;
         cur = cur.parent_path();
     }
     return out;
+}
+
+#if defined(__linux__)
+/// Resolves `file_path` via `stat(2)` `st_dev` -> `<sys_dev_block_root>/<maj>:<min>` ancestry to any
+/// `nvme` hwmon directories belonging specifically to the backing NVMe controller, so unrelated
+/// drives do not throttle a GGUF load. Returns empty on virtual/overlay filesystems or non-NVMe disks.
+inline std::vector<std::filesystem::path> resolve_backing_nvme_hwmon_dirs(
+    const std::string& file_path,
+    const std::filesystem::path& sys_dev_block_root = "/sys/dev/block") noexcept {
+    if (file_path.empty()) return {};
+    struct stat st {};
+    if (::stat(file_path.c_str(), &st) != 0) return {};
+    const unsigned maj = gnu_dev_major(st.st_dev);
+    const unsigned min = gnu_dev_minor(st.st_dev);
+    if (maj == 0) return {};
+    return resolve_nvme_hwmon_dirs_from_block_entry(
+        sys_dev_block_root / (std::to_string(maj) + ":" + std::to_string(min)));
 }
 #endif
 

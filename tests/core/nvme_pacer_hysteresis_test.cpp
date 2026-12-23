@@ -26,6 +26,8 @@ using strata::core::kDefaultArenaMaxNvmeC;
 using strata::core::kDefaultArenaMaxPauseSec;
 using strata::core::next_nvme_pause_state;
 using strata::core::read_hwmon_nvme_max_c;
+using strata::core::read_nvme_hwmon_dir_c;
+using strata::core::resolve_nvme_hwmon_dirs_from_block_entry;
 
 static int g_fail = 0;
 #define CHECK(cond)                                                                                    \
@@ -46,7 +48,8 @@ static void write_text(const fs::path& p, const std::string& content) {
     fs::rename(tmp, p);
 }
 
-int main() {
+int main(int argc, char** argv) {
+    (void) argc;
     // 1. Environment parsing defaults & overrides.
     CHECK(std::fabs(kDefaultArenaMaxNvmeC - 67.5) < 1e-9);
     CHECK(std::fabs(kArenaNvmeHysteresisC - 1.5) < 1e-9);
@@ -212,6 +215,45 @@ int main() {
         bad.store(true, std::memory_order_release);
         pacer.wait_until_cool();
     }
+
+    // 7. Synthetic Linux 6.x/7.x `/sys/dev/block/<maj>:<min>` -> `.../nvme/nvme0/hwmon1` resolution:
+    // verifies direct `hwmon<N>` controller children are found while ignoring a second hotter NVMe drive.
+    {
+        const fs::path fake_sys = root / "fake_sys";
+        const fs::path part_dir = fake_sys / "devices" / "pci0000:00" / "nvme" / "nvme0" / "nvme0n1" / "nvme0n1p2";
+        const fs::path nvme0_hwmon = fake_sys / "devices" / "pci0000:00" / "nvme" / "nvme0" / "hwmon1";
+        const fs::path nvme1_hwmon = fake_sys / "devices" / "pci0000:00" / "nvme" / "nvme1" / "hwmon9";
+        fs::create_directories(part_dir);
+        write_text(nvme0_hwmon / "name", "nvme\n");
+        write_text(nvme0_hwmon / "temp1_input", "62500\n");
+        write_text(nvme0_hwmon / "temp2_input", "76000\n");
+        write_text(nvme1_hwmon / "name", "nvme\n");
+        write_text(nvme1_hwmon / "temp1_input", "79000\n");
+
+        const fs::path block_dir = fake_sys / "dev" / "block";
+        fs::create_directories(block_dir);
+        std::error_code sec;
+        fs::create_directory_symlink(part_dir, block_dir / "259:2", sec);
+        if (!sec) {
+            const auto matched = resolve_nvme_hwmon_dirs_from_block_entry(block_dir / "259:2");
+            CHECK(matched.size() == 1);
+            if (!matched.empty()) {
+                CHECK(std::fabs(read_nvme_hwmon_dir_c(matched[0]) - 62.5) < 1e-6);
+            }
+        }
+    }
+
+#if defined(__linux__)
+    if (argv != nullptr && argv[0] != nullptr) {
+        // Also exercise live `/sys/dev/block` lookup on Linux without assuming root/tmpfs device type:
+        // if "/home" or `argv[0]` resides on an NVMe partition, `matched` will be non-empty and readable.
+        const auto live_dirs = strata::core::resolve_backing_nvme_hwmon_dirs(argv[0]);
+        for (const auto& d : live_dirs) {
+            CHECK(read_nvme_hwmon_dir_c(d) > 0.0);
+        }
+        std::printf("nvme_pacer_hysteresis_test: live_backing_nvme_dirs=%zu\n", live_dirs.size());
+    }
+#endif
 
     fs::remove_all(root, ec);
     if (g_fail == 0) {
