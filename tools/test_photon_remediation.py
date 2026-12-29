@@ -56,14 +56,37 @@ def extract_woff2_entries(svg_text: str) -> list[tuple[str, str, str, bytes]]:
 class LaunchScriptTests(unittest.TestCase):
     def test_launch_script_flags_match_generate_cpp(self) -> None:
         valid_flags = parse_generate_cpp_flags()
-        for expected in ("--native", "--pack", "--max-context", "--serve"):
+        for expected in (
+            "--native",
+            "--pack",
+            "--max-context",
+            "--prefill",
+            "--spec",
+            "--spec-min-p",
+            "--mtp",
+            "--serve",
+        ):
             self.assertIn(expected, valid_flags)
         for invalid in ("--model", "--ctx", "--host", "--port"):
             self.assertNotIn(invalid, valid_flags)
 
         script = ROOT / "configs" / "start-strata-photon.example.sh"
-        syntax = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
-        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+        script_text = script.read_text(encoding="utf-8")
+        for token in (
+            "--native",
+            "--max-context",
+            "--prefill",
+            "--spec",
+            "--spec-min-p",
+            "--serve",
+            "--pack",
+            "--mtp",
+            "STRATA_PREFILL",
+            "STRATA_SPEC",
+            "STRATA_SPEC_MIN_P",
+            "STRATA_MTP_DIR",
+        ):
+            self.assertIn(token, script_text, f"missing {token!r} in {script.name}")
 
         cfg = json.loads((ROOT / "configs" / "strata-q8g-128k-lossless.example.json").read_text(encoding="utf-8"))
         self.assertIn("engine_cli_example", cfg)
@@ -72,8 +95,36 @@ class LaunchScriptTests(unittest.TestCase):
         for tok in cli_example:
             if isinstance(tok, str) and tok.startswith("--"):
                 self.assertIn(tok, valid_flags, f"invalid flag in example json: {tok}")
-        for req in ("--native", "--pack", "--max-context", "--serve"):
+        for req in ("--native", "--pack", "--max-context", "--prefill", "--spec", "--spec-min-p", "--serve"):
             self.assertIn(req, cli_example)
+        self.assertEqual(cli_example[cli_example.index("--prefill") + 1], "auto")
+        self.assertGreaterEqual(int(cli_example[cli_example.index("--spec") + 1]), 2)
+        self.assertEqual(cli_example[cli_example.index("--spec-min-p") + 1], "0.5")
+
+        self.assertIn("engine_cli_mtp_optional", cfg)
+        mtp_opt = cfg["engine_cli_mtp_optional"]
+        self.assertIsInstance(mtp_opt, list)
+        self.assertIn("--mtp", mtp_opt)
+        for tok in mtp_opt:
+            if isinstance(tok, str) and tok.startswith("--"):
+                self.assertIn(tok, valid_flags, f"invalid flag in engine_cli_mtp_optional: {tok}")
+
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for token in (
+            "strata --serve",
+            "--prefill auto",
+            "--spec 4",
+            "--spec-min-p 0.5",
+            "--mtp",
+            "python3 -m serve.server --engine strata --config",
+        ):
+            self.assertIn(token, readme, f"missing {token!r} in README.md")
+
+        if os.name == "nt":
+            self.skipTest("POSIX bash launcher subprocess check skipped on Windows")
+
+        syntax = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
         with tempfile.TemporaryDirectory(prefix="sp_launch_") as td:
             tmp = Path(td)
@@ -93,6 +144,8 @@ class LaunchScriptTests(unittest.TestCase):
             gguf.write_bytes(b"GGUF")
             pack_dir = tmp / "pack"
             pack_dir.mkdir()
+            mtp_dir = tmp / "mtp"
+            mtp_dir.mkdir()
 
             base_env = {
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -110,14 +163,37 @@ class LaunchScriptTests(unittest.TestCase):
                 self.assertIn(flag, valid_flags, f"launcher passed unknown strata flag: {flag}")
             for bad in ("--model", "--ctx", "--host", "--port"):
                 self.assertNotIn(bad, argv)
-            for req in ("--native", "--max-context", "--serve", "--pack"):
+            for req in ("--native", "--max-context", "--prefill", "--spec", "--spec-min-p", "--serve", "--pack"):
                 self.assertIn(req, argv)
+            self.assertNotIn("--mtp", argv)
             self.assertEqual(argv[argv.index("--native") + 1], str(gguf))
             self.assertEqual(argv[argv.index("--pack") + 1], str(pack_dir))
             self.assertEqual(argv[argv.index("--max-context") + 1], "131072")
+            self.assertEqual(argv[argv.index("--prefill") + 1], "auto")
+            self.assertGreaterEqual(int(argv[argv.index("--spec") + 1]), 2)
+            self.assertEqual(argv[argv.index("--spec") + 1], "4")
+            self.assertEqual(argv[argv.index("--spec-min-p") + 1], "0.5")
 
             for key, expected_val in cfg["environment"].items():
                 self.assertEqual(got["env"].get(key), expected_val, f"env mismatch for {key}")
+
+            # Optional STRATA_MTP_DIR appends --mtp <dir> when set to an existing directory.
+            capture.unlink()
+            env_mtp = dict(base_env, STRATA_MTP_DIR=str(mtp_dir))
+            res_mtp = subprocess.run(["bash", str(script)], env=env_mtp, capture_output=True, text=True)
+            self.assertEqual(res_mtp.returncode, 0, res_mtp.stderr)
+            got_mtp = json.loads(capture.read_text(encoding="utf-8"))
+            argv_mtp = got_mtp["argv"]
+            for flag in (a for a in argv_mtp if a.startswith("--")):
+                self.assertIn(flag, valid_flags, f"launcher passed unknown strata flag: {flag}")
+            self.assertIn("--mtp", argv_mtp)
+            self.assertEqual(argv_mtp[argv_mtp.index("--mtp") + 1], str(mtp_dir))
+
+            # Non-existent STRATA_MTP_DIR fails cleanly.
+            env_bad_mtp = dict(base_env, STRATA_MTP_DIR=str(tmp / "missing-mtp"))
+            res_bad_mtp = subprocess.run(["bash", str(script)], env=env_bad_mtp, capture_output=True, text=True)
+            self.assertNotEqual(res_bad_mtp.returncode, 0)
+            self.assertIn("STRATA_MTP_DIR", res_bad_mtp.stderr)
 
             # Empty STRATA_PACK_DIR omits --pack cleanly.
             capture.unlink()
@@ -126,6 +202,8 @@ class LaunchScriptTests(unittest.TestCase):
             self.assertEqual(res2.returncode, 0, res2.stderr)
             got2 = json.loads(capture.read_text(encoding="utf-8"))
             self.assertNotIn("--pack", got2["argv"])
+            for req in ("--native", "--max-context", "--prefill", "--spec", "--spec-min-p", "--serve"):
+                self.assertIn(req, got2["argv"])
 
             # Non-existent STRATA_PACK_DIR fails cleanly.
             env_bad_pack = dict(base_env, STRATA_PACK_DIR=str(tmp / "missing-pack"))
@@ -133,9 +211,11 @@ class LaunchScriptTests(unittest.TestCase):
             self.assertNotEqual(res3.returncode, 0)
             self.assertIn("STRATA_PACK_DIR", res3.stderr)
 
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("strata --serve", readme)
-        self.assertIn("python3 -m serve.server --engine strata --config", readme)
+            # STRATA_SPEC < 2 fails cleanly before invoking strata.
+            env_bad_spec = dict(base_env, STRATA_SPEC="1")
+            res4 = subprocess.run(["bash", str(script)], env=env_bad_spec, capture_output=True, text=True)
+            self.assertNotEqual(res4.returncode, 0)
+            self.assertIn("STRATA_SPEC", res4.stderr)
 
 
 class SvgAndAttributionTests(unittest.TestCase):
@@ -193,6 +273,10 @@ class SvgAndAttributionTests(unittest.TestCase):
             self.assertIn("cpu-verified", all_text.lower())
             self.assertNotIn("DRAWN P.E.B.", all_text)
             self.assertIn("BY PB-COMMITS-IT", all_text)
+            self.assertIn("2,051", all_text)
+            self.assertIn("1,325", all_text)
+            self.assertIn("(2,051 req)", all_text)
+            self.assertIn("(1,325 req)", all_text)
 
             # Snapshot non-style text elements (tag, x, y, text) for light/dark parity.
             snap = [
@@ -331,6 +415,20 @@ class NvmePacerFallbackAndHygieneTests(unittest.TestCase):
             self.assertIn("dm-crypt", text, f"missing stacked-device fallback note in {rel}")
 
     def test_check_isa_guard_lf_only(self) -> None:
+        git = shutil.which("git")
+        if git and (ROOT / ".git").exists():
+            res = subprocess.run(
+                [git, "-C", str(ROOT), "cat-file", "-p", "HEAD:tools/check_isa_guard.py"],
+                capture_output=True,
+            )
+            if res.returncode == 0:
+                self.assertNotIn(b"\r\n", res.stdout, "CRLF line endings found in committed tools/check_isa_guard.py")
+                if os.name != "nt":
+                    wt = (ROOT / "tools" / "check_isa_guard.py").read_bytes()
+                    self.assertNotIn(b"\r\n", wt, "CRLF line endings found in working-tree tools/check_isa_guard.py")
+                return
+        if os.name == "nt":
+            self.skipTest("LF-only check requires a git repository on Windows")
         data = (ROOT / "tools" / "check_isa_guard.py").read_bytes()
         self.assertNotIn(b"\r\n", data, "CRLF line endings found in tools/check_isa_guard.py")
 

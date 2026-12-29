@@ -119,7 +119,7 @@ cmake --preset cuda-compile -B build/cuda-compile \
 cmake --build build/cuda-compile --target strata
 ```
 
-See [`configs/start-strata-photon.example.sh`](configs/start-strata-photon.example.sh) (direct `strata --serve` engine launcher using `--native`, `--pack`, and `--max-context 131072`) and [`configs/strata-q8g-128k-lossless.example.json`](configs/strata-q8g-128k-lossless.example.json) for the `128K` reference profile; to expose a localhost OpenAI/Anthropic HTTP API on `127.0.0.1:8091`, run `python3 -m serve.server --engine strata --config <strata-config.json> --host 127.0.0.1 --port 8091`.
+See [`configs/start-strata-photon.example.sh`](configs/start-strata-photon.example.sh) (direct `strata --serve` engine launcher using `--native`, `--pack`, `--max-context 131072`, `--prefill auto`, `--spec 4`, `--spec-min-p 0.5`, and optional `--mtp <mtp-dir>` via `STRATA_MTP_DIR` for MTP drafting) and [`configs/strata-q8g-128k-lossless.example.json`](configs/strata-q8g-128k-lossless.example.json) for the `128K` reference profile; to expose a localhost OpenAI/Anthropic HTTP API on `127.0.0.1:8091`, run `python3 -m serve.server --engine strata --config <strata-config.json> --host 127.0.0.1 --port 8091`.
 
 ---
 

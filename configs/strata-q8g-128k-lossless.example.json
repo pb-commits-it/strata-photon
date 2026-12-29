@@ -21,7 +21,17 @@
     "./models/pack-q8g-iq3s",
     "--max-context",
     "131072",
+    "--prefill",
+    "auto",
+    "--spec",
+    "4",
+    "--spec-min-p",
+    "0.5",
     "--serve"
+  ],
+  "engine_cli_mtp_optional": [
+    "--mtp",
+    "./models/mtp/rt"
   ],
   "server": {
     "http_frontend": "python3 -m serve.server --engine strata --config <strata-config.json>",
@@ -30,6 +40,7 @@
     "bind_note": "HTTP frontend settings for serve.server (not CLI flags of the C++ strata binary)",
     "ctx_len": 131072,
     "draft_mode": "mtp",
+    "mtp_note": "Optional: append --mtp <mtp-dir> (or set STRATA_MTP_DIR) when MTP draft weights are present",
     "arithmetic": "lossless_0ulp"
   },
   "environment": {
