@@ -89,6 +89,7 @@
 .hidden zen5_iq_gu_2r_nb_nt1_4_asm
 .type zen5_iq_gu_2r_nb_nt1_4_asm, @function
 zen5_iq_gu_2r_nb_nt1_4_asm:
+    endbr64
     // Defensive guard against nb <= 0; caller (`gu_fused_dots`) stays in AVX-512 state so `vzeroupper`
     // is omitted intentionally (no legacy SSE transition penalty on Zen 4/5 or AVX-512 caller frames).
     test            ecx, ecx
@@ -269,6 +270,24 @@ zen5_iq_gu_2r_nb_nt1_4_asm:
 .Lnb_ret:
     ret
 .size zen5_iq_gu_2r_nb_nt1_4_asm, .-zen5_iq_gu_2r_nb_nt1_4_asm
+
+.pushsection ".note.gnu.property", "a"
+.p2align 3
+.long 1f - 0f
+.long 4f - 1f
+.long 5                // NT_GNU_PROPERTY_TYPE_0
+0:
+.asciz "GNU"
+1:
+.p2align 3
+.long 0xc0000002       // GNU_PROPERTY_X86_FEATURE_1_AND
+.long 3f - 2f
+2:
+.long 0x3              // GNU_PROPERTY_X86_FEATURE_1_IBT | GNU_PROPERTY_X86_FEATURE_1_SHSTK
+3:
+.p2align 3
+4:
+.popsection
 
 #endif // defined(__x86_64__) && defined(__ELF__)
 

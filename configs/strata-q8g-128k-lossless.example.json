@@ -14,9 +14,20 @@
     "ram_gib": 64,
     "storage": "2 TB NVMe SSD (unheatsinked)"
   },
+  "engine_cli_example": [
+    "--native",
+    "./models/Qwen3.8-Flash-Next-GSQ-RCO-uncensored-q8g-IQ3_S-00001-of-00002.gguf",
+    "--pack",
+    "./models/pack-q8g-iq3s",
+    "--max-context",
+    "131072",
+    "--serve"
+  ],
   "server": {
+    "http_frontend": "python3 -m serve.server --engine strata --config <strata-config.json>",
     "bind_host": "127.0.0.1",
     "bind_port": 8091,
+    "bind_note": "HTTP frontend settings for serve.server (not CLI flags of the C++ strata binary)",
     "ctx_len": 131072,
     "draft_mode": "mtp",
     "arithmetic": "lossless_0ulp"

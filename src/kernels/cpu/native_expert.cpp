@@ -166,7 +166,7 @@ bool iq512f_ok(int type) {
     if (tr.has_dot() && t8.has_from_float() && iq512f_supported(type)) {
         constexpr int ns[] = {512, 2560};
         constexpr int rows = 40;
-        constexpr int widths[] = {1, 2, 3, 4, 6, 8, 9, 12};
+        constexpr int widths[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
         constexpr int nt_max = 12;
         constexpr std::pair<int, int> spans[] = {{0, rows}, {1, rows}, {rows - 1, rows}, {7, 8}};
         uint32_t seed = 4711u + (uint32_t) type;

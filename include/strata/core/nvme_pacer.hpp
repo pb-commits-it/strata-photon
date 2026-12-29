@@ -132,14 +132,23 @@ inline std::vector<std::filesystem::path> resolve_backing_nvme_hwmon_dirs(
 }
 #endif
 
-/// Scans the backing NVMe hwmon sensor for `gguf_path` (when resolvable under `/sys/class/hwmon`)
-/// or all `nvme` sensors under `hwmon_root`, returning the highest Composite (`temp1_input`) reading
-/// in degrees Celsius, or `-1.0` when no readable NVMe sensor is present.
+/// Scans the backing NVMe hwmon sensor for `gguf_path` (when resolvable via `<sys_dev_block_root>/<maj>:<min>`)
+/// or conservatively falls back to all `nvme` sensors under `hwmon_root` when the backing device cannot be
+/// resolved (e.g., `dm-crypt`, LVM, btrfs, overlayfs, or non-NVMe mounts; set `STRATA_ARENA_MAX_NVME_C=0` to
+/// disable). Returns the highest Composite (`temp1_input`) reading in degrees Celsius, or `-1.0` when no
+/// readable NVMe sensor is present.
 inline double read_hwmon_nvme_max_c(const std::filesystem::path& hwmon_root = "/sys/class/hwmon",
-                                    const std::string& gguf_path = "") noexcept {
+                                    const std::string& gguf_path = "",
+                                    bool* used_all_nvme_fallback = nullptr,
+                                    const std::filesystem::path& sys_dev_block_root = "/sys/dev/block") noexcept {
+    if (used_all_nvme_fallback != nullptr) {
+        *used_all_nvme_fallback = false;
+    }
 #if defined(__linux__)
-    if (!gguf_path.empty() && hwmon_root == std::filesystem::path("/sys/class/hwmon")) {
-        const auto dirs = resolve_backing_nvme_hwmon_dirs(gguf_path);
+    if (!gguf_path.empty() &&
+        (hwmon_root == std::filesystem::path("/sys/class/hwmon") ||
+         sys_dev_block_root != std::filesystem::path("/sys/dev/block"))) {
+        const auto dirs = resolve_backing_nvme_hwmon_dirs(gguf_path, sys_dev_block_root);
         if (!dirs.empty()) {
             double mx = -1.0;
             for (const auto& d : dirs) {
@@ -147,9 +156,13 @@ inline double read_hwmon_nvme_max_c(const std::filesystem::path& hwmon_root = "/
             }
             if (mx >= 0.0) return mx;
         }
+        if (used_all_nvme_fallback != nullptr) {
+            *used_all_nvme_fallback = true;
+        }
     }
 #else
     (void) gguf_path;
+    (void) sys_dev_block_root;
 #endif
     double mx = -1.0;
     std::error_code ec;
@@ -186,10 +199,12 @@ public:
                    std::chrono::milliseconds max_pause = std::chrono::milliseconds(15000),
                    int fallback_sleep_ms = kDefaultPacedFallbackSleepMs,
                    std::string gguf_path = "",
-                   bool log_stderr = true)
+                   bool log_stderr = true,
+                   std::filesystem::path sys_dev_block_root = "/sys/dev/block")
         : max_c_(max_c),
           abort_(abort_flag),
           hwmon_root_(std::move(hwmon_root)),
+          sys_dev_block_root_(std::move(sys_dev_block_root)),
           gguf_path_(std::move(gguf_path)),
           poll_interval_(poll_interval),
           wait_slice_(wait_slice),
@@ -258,10 +273,22 @@ private:
         std::unique_lock<std::mutex> lk(mu_);
         while (!stop_ && !abort_.load(std::memory_order_relaxed)) {
             lk.unlock();
-            const double cur = read_hwmon_nvme_max_c(hwmon_root_, gguf_path_);
+            bool used_fallback = false;
+            const double cur = read_hwmon_nvme_max_c(hwmon_root_, gguf_path_, &used_fallback, sys_dev_block_root_);
             lk.lock();
             if (stop_) break;
             last_c_ = cur;
+            if (used_fallback && cur >= 0.0 && !logged_all_nvme_fallback_) {
+                logged_all_nvme_fallback_ = true;
+                if (log_stderr_) {
+                    std::fprintf(stderr,
+                                 "strata nvme pacer: backing NVMe device for '%s' could not be resolved under %s; "
+                                 "falling back to max Composite temperature across all %s nvme sensors "
+                                 "(set STRATA_ARENA_MAX_NVME_C=0 to disable on non-NVMe storage)\n",
+                                 gguf_path_.c_str(), sys_dev_block_root_.string().c_str(),
+                                 hwmon_root_.string().c_str());
+                }
+            }
 
             const bool was_paused = paused_.load(std::memory_order_relaxed);
             const bool was_fallback = paced_fallback_.load(std::memory_order_relaxed);
@@ -312,12 +339,14 @@ private:
     double max_c_ = 0.0;
     const std::atomic<bool>& abort_;
     std::filesystem::path hwmon_root_;
+    std::filesystem::path sys_dev_block_root_;
     std::string gguf_path_;
     std::chrono::milliseconds poll_interval_;
     std::chrono::milliseconds wait_slice_;
     std::chrono::milliseconds max_pause_;
     int fallback_sleep_ms_ = kDefaultPacedFallbackSleepMs;
     bool log_stderr_ = true;
+    bool logged_all_nvme_fallback_ = false;
     double last_c_ = -1.0;
     std::chrono::steady_clock::time_point pause_started_{};
     mutable std::mutex mu_;

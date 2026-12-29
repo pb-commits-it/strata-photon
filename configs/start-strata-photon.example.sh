@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Path-neutral reference launcher for Strata Photon (128K context, q8g IQ3_S).
-# Expects caller-supplied paths via environment variables; never binds publicly by default.
+# Path-neutral direct engine launcher for Strata Photon (128K context, q8g IQ3_S).
+# Expects caller-supplied paths via environment variables.
+#
+# `strata --serve` speaks Strata's resident stdin/stdout engine protocol.
+# To expose an OpenAI/Anthropic-compatible HTTP API bound to 127.0.0.1:8091, run:
+#   python3 -m serve.server --engine strata --config <strata-config.json> --host 127.0.0.1 --port 8091
 set -euo pipefail
 
 STRATA_BIN="${STRATA_BIN:-./build/cuda-compile/strata}"
 STRATA_MODEL_GGUF="${STRATA_MODEL_GGUF:-./models/Qwen3.8-Flash-Next-GSQ-RCO-uncensored-q8g-IQ3_S-00001-of-00002.gguf}"
-STRATA_PACK_DIR="${STRATA_PACK_DIR:-./models/pack-q8g-iq3s}"
-STRATA_HOST="${STRATA_HOST:-127.0.0.1}"
-STRATA_PORT="${STRATA_PORT:-8091}"
+STRATA_PACK_DIR="${STRATA_PACK_DIR-./models/pack-q8g-iq3s}"
 STRATA_CTX="${STRATA_CTX:-131072}"
 
 # Zen 5 AVX-512 VBMI 2-plane lattice LUTs + 2-row fused Gate+Up ASM kernel (0.000 ULP)
@@ -32,10 +34,18 @@ if [[ ! -f "${STRATA_MODEL_GGUF}" ]]; then
     exit 1
 fi
 
-exec "${STRATA_BIN}" \
-    --model "${STRATA_MODEL_GGUF}" \
-    --pack "${STRATA_PACK_DIR}" \
-    --ctx "${STRATA_CTX}" \
-    --host "${STRATA_HOST}" \
-    --port "${STRATA_PORT}" \
-    "$@"
+cmd=(
+    "${STRATA_BIN}"
+    --native "${STRATA_MODEL_GGUF}"
+    --max-context "${STRATA_CTX}"
+    --serve
+)
+if [[ -n "${STRATA_PACK_DIR}" ]]; then
+    if [[ ! -d "${STRATA_PACK_DIR}" ]]; then
+        printf 'error: STRATA_PACK_DIR not found at %s\n' "${STRATA_PACK_DIR}" >&2
+        exit 1
+    fi
+    cmd+=(--pack "${STRATA_PACK_DIR}")
+fi
+
+exec "${cmd[@]}" "$@"

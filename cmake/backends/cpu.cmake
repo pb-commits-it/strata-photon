@@ -456,7 +456,8 @@ if(STRATA_BUILD_TESTS)
       add_test(NAME zen5_iq_gu_parity_test COMMAND zen5_iq_gu_parity_test)
       add_test(NAME zen5_iq_gu_parity_test_no_asm COMMAND ${CMAKE_COMMAND} -E env STRATA_NO_ZEN5_ASM=1 $<TARGET_FILE:zen5_iq_gu_parity_test>)
       add_test(NAME zen5_iq_gu_parity_test_no_vbmi COMMAND ${CMAKE_COMMAND} -E env STRATA_NO_IQ512_VBMI=1 $<TARGET_FILE:zen5_iq_gu_parity_test>)
-      set_tests_properties(zen5_iq_gu_parity_test zen5_iq_gu_parity_test_no_asm zen5_iq_gu_parity_test_no_vbmi PROPERTIES TIMEOUT 120)
+      set_tests_properties(zen5_iq_gu_parity_test zen5_iq_gu_parity_test_no_asm zen5_iq_gu_parity_test_no_vbmi
+                           PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     endif()
   endif()
 

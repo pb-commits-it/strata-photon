@@ -40,9 +40,9 @@ int main() {
         CHECK(!cpu::zen5_iq_asm_supported());
     }
 
-    if (!cpu::cpu_avx512_ok()) {
-        std::printf("zen5_iq_gu_parity_test: SKIP (CPU lacks AVX-512 VNNI+VBMI)\n");
-        return g_fail == 0 ? 0 : 1;
+    if (!cpu::cpu_avx512_ok() || !cpu::iq512f_supported(18)) {
+        std::printf("zen5_iq_gu_parity_test: SKIP (CPU lacks AVX-512 VNNI+VBMI+VPOPCNTDQ)\n");
+        return g_fail == 0 ? 77 : 1;
     }
 
 #if defined(__x86_64__) && defined(__ELF__)
@@ -56,7 +56,7 @@ int main() {
 
     constexpr int ns[] = {512, 2560};
     constexpr int types[] = {18, 21, 22};   // IQ3_XXS (18), IQ3_S (21), IQ2_S (22)
-    constexpr int widths[] = {1, 2, 3, 4, 6, 8, 9, 12};
+    constexpr int widths[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
     constexpr int nt_max = 12;
     constexpr int rows = 64;                // whole 32-element blocks for down-projection geometry
     constexpr std::pair<int, int> spans[] = {
@@ -157,7 +157,7 @@ int main() {
                 }
             }
 
-            // 2. End-to-end native_gu_rows default dispatch check for nt in {1,2,3,4,6,8}:
+            // 2. End-to-end native_gu_rows default dispatch check for nt in {1..8}:
             // must dispatch fused 0.000 ULP path by default on AVX-512 VBMI/Zen 5 (including nt=1 IQ2_S).
             cpu::NativeFmt fmt{};
             std::string err;
@@ -165,7 +165,7 @@ int main() {
                 std::fprintf(stderr, "FAIL native_fmt: %s\n", err.c_str());
                 return 1;
             }
-            for (const int nt : {1, 2, 3, 4, 6, 8}) {
+            for (const int nt : {1, 2, 3, 4, 5, 6, 7, 8}) {
                 for (const auto [r0, r1] : spans) {
                     std::vector<float> got((size_t) nt * rows, kSentinel);
                     float* fp[nt_max];
@@ -189,7 +189,7 @@ int main() {
                 }
             }
         }
-        std::printf("  type %d: 0.000 ULP ok across n={512,2560}, nt={1,2,3,4,6,8,9,12}\n", type);
+        std::printf("  type %d: 0.000 ULP ok across n={512,2560}, nt=1..12\n", type);
     }
 
     if (g_fail == 0) {

@@ -1103,7 +1103,7 @@
    "doc_mentions": [],
    "status": "default",
    "owner": "core",
-   "note": "Linux /sys/class/hwmon NVMe temperature ceiling (C) with 1.5 C hysteresis during GGUF expert arena reads (default 67.5; <=0 disables).",
+   "note": "Linux /sys/class/hwmon NVMe Composite temperature ceiling (C) with 1.5 C hysteresis during GGUF expert arena reads (default 67.5; <=0 disables). Resolves direct /sys/dev/block/<maj>:<min> -> NVMe controller hwmon ancestry and conservatively falls back to the highest Composite temperature across all /sys/class/hwmon nvme sensors (with a one-time stderr notice) when the backing device cannot be resolved (such as dm-crypt, LVM, btrfs, overlayfs, or non-NVMe mounts; set STRATA_ARENA_MAX_NVME_C=0 to disable).",
    "retire_after": "",
    "retired_in": ""
   },

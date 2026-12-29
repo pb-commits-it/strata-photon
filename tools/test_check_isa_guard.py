@@ -20,6 +20,7 @@ class WideInstruction(unittest.TestCase):
     def test_vex_avx2_is_not(self):
         self.assertFalse(G.is_wide(0xC4, "vpinsrd", "xmm1, xmm1, dword ptr [r13 + r9*4 + 0x405fc0], 3"))
         self.assertFalse(G.is_wide(0xC5, "vmovdqu", "ymm0, ymmword ptr [r14]"))
+        self.assertFalse(G.is_wide(0xF3, "endbr64", ""))
 
     def test_avx_vnni_and_registers_above_15(self):
         self.assertTrue(G.is_wide(0xC4, "vpdpbusd", "ymm0, ymm1, ymm2"))

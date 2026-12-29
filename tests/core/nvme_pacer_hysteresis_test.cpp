@@ -245,6 +245,80 @@ int main(int argc, char** argv) {
                 CHECK(std::fabs(read_nvme_hwmon_dir_c(matched[0]) - 62.5) < 1e-6);
             }
         }
+
+        // 7b. Verify read_hwmon_nvme_max_c fallback state reporting with synthetic hwmon_root and sys_dev_block_root:
+        //   (a) unresolvable gguf_path sets used_all_nvme_fallback == true and returns the fallback max across hwmon_root;
+        //   (b) resolved backing device sets used_all_nvme_fallback == false and reads only that controller's Composite sensor.
+        const fs::path fake_hwmon_root = fake_sys / "class" / "hwmon";
+        fs::create_directories(fake_hwmon_root);
+        std::error_code hec1, hec2;
+        fs::create_directory_symlink(nvme0_hwmon, fake_hwmon_root / "hwmon1", hec1);
+        fs::create_directory_symlink(nvme1_hwmon, fake_hwmon_root / "hwmon9", hec2);
+        CHECK(!hec1 && !hec2);
+
+        const fs::path empty_block_dir = fake_sys / "dev" / "block_empty";
+        fs::create_directories(empty_block_dir);
+        const fs::path probe_file = root / "probe.gguf";
+        write_text(probe_file, "GGUF");
+
+        // (a1) Missing gguf_path -> fallback across fake_hwmon_root (max 79.0 C from nvme1).
+        bool used_fallback = false;
+        const double missing_c = read_hwmon_nvme_max_c(
+            fake_hwmon_root, (root / "does_not_exist.gguf").string(), &used_fallback, empty_block_dir);
+        CHECK(used_fallback);
+        CHECK(std::fabs(missing_c - 79.0) < 1e-6);
+
+        // (a2) Existing file whose block device is absent from sys_dev_block_root -> fallback across fake_hwmon_root (79.0 C).
+        used_fallback = false;
+        const double unmapped_c = read_hwmon_nvme_max_c(
+            fake_hwmon_root, probe_file.string(), &used_fallback, empty_block_dir);
+        CHECK(used_fallback);
+        CHECK(std::fabs(unmapped_c - 79.0) < 1e-6);
+
+        // (b) Existing file whose real st_dev maj:min resolves to nvme0 -> scoped read (62.5 C) with used_fallback == false.
+        std::string resolved_probe;
+        struct stat st {};
+        if (::stat(probe_file.c_str(), &st) == 0 && gnu_dev_major(st.st_dev) != 0) {
+            resolved_probe = probe_file.string();
+        } else if (argv != nullptr && argv[0] != nullptr && ::stat(argv[0], &st) == 0 && gnu_dev_major(st.st_dev) != 0) {
+            resolved_probe = argv[0];
+        }
+        if (!resolved_probe.empty()) {
+            const std::string dev_key =
+                std::to_string((unsigned) gnu_dev_major(st.st_dev)) + ":" +
+                std::to_string((unsigned) gnu_dev_minor(st.st_dev));
+            const fs::path scoped_block_dir = fake_sys / "dev" / "block_scoped";
+            fs::create_directories(scoped_block_dir);
+            std::error_code bsec;
+            fs::create_directory_symlink(part_dir, scoped_block_dir / dev_key, bsec);
+            CHECK(!bsec);
+            if (!bsec) {
+                used_fallback = true;
+                const double scoped_c = read_hwmon_nvme_max_c(
+                    fake_hwmon_root, resolved_probe, &used_fallback, scoped_block_dir);
+                CHECK(!used_fallback);
+                CHECK(std::fabs(scoped_c - 62.5) < 1e-6);
+            }
+        }
+
+        // (c) Live ArenaNvmePacer with unresolvable gguf_path falls back to fake_hwmon_root (79.0 C >= 67.5 C)
+        // and logs the one-time stderr fallback diagnostic without stalling.
+        {
+            std::atomic<bool> fb_abort{false};
+            ArenaNvmePacer fb_pacer(
+                67.5, fb_abort, fake_hwmon_root,
+                std::chrono::milliseconds(10),
+                std::chrono::milliseconds(5),
+                std::chrono::milliseconds(5000),
+                25, (root / "does_not_exist.gguf").string(), true, empty_block_dir);
+            const auto t_fb = std::chrono::steady_clock::now();
+            while (!fb_pacer.paused() && std::chrono::steady_clock::now() - t_fb < std::chrono::seconds(2)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            CHECK(fb_pacer.paused());
+            fb_abort.store(true, std::memory_order_release);
+        }
+
         if (g_fail == 0) {
             std::printf("nvme_pacer_hysteresis_test: synthetic_linux_sysfs_case7=PASS\n");
         }
