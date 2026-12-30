@@ -9,6 +9,7 @@
   <a href="benchmarks/RESULTS.md"><b>Measured Results</b></a> ·
   <a href="#what-changed"><b>Patch Architecture</b></a> ·
   <a href="#reproduce-the-cpu-verification"><b>Build &amp; Verify</b></a> ·
+  <a href="#v02-offline-tooling"><b>v0.2 Offline Tooling</b></a> ·
   <a href="configs/"><b>128K Reference Configs</b></a> ·
   <a href="docs/README.md"><b>Upstream Strata Docs</b></a>
 </p>
@@ -120,6 +121,28 @@ cmake --build build/cuda-compile --target strata
 ```
 
 See [`configs/start-strata-photon.example.sh`](configs/start-strata-photon.example.sh) (direct `strata --serve` engine launcher using `--native`, `--pack`, `--max-context 131072`, `--prefill auto`, `--spec 4`, `--spec-min-p 0.5`, and optional `--mtp <mtp-dir>` via `STRATA_MTP_DIR` for MTP drafting) and [`configs/strata-q8g-128k-lossless.example.json`](configs/strata-q8g-128k-lossless.example.json) for the `128K` reference profile; to expose a localhost OpenAI/Anthropic HTTP API on `127.0.0.1:8091`, run `python3 -m serve.server --engine strata --config <strata-config.json> --host 127.0.0.1 --port 8091`.
+
+---
+
+<a id="v02-offline-tooling"></a>
+
+## v0.2 Offline Verification & Systems Tooling
+
+All `v0.2` tools run offline on CPU with Python 3.10+ standard library only (zero network fetches, zero GPU required, zero paid services). Local CMake presets (`cpu-check` / `cpu-check-native`) use `cmake` and `ninja` pinned in [`requirements-build.txt`](requirements-build.txt) when built via CMake, or individual C++ tests can be compiled directly with `g++`.
+
+### 1. NVMe Cold-Load Pacer FSM & Synthetic Trace Simulator
+
+- **`NvmePacerFsm` (`include/strata/core/nvme_pacer.hpp`):** Pure, clock-injected 3-state thermal gate (`FullSpeed` -> `Paused` -> `PacedFallback` -> `FullSpeed`) extracted from `ArenaNvmePacer` while keeping `fsm_` strictly under `mu_` and retaining lock-free `paused_` / `paced_fallback_` atomics for reader threads.
+- **Shared golden transition vectors:** [`tests/data/nvme_pacer_fsm_vectors.txt`](tests/data/nvme_pacer_fsm_vectors.txt) drives both the deterministic C++ virtual-clock test (`tests/core/nvme_pacer_fsm_test.cpp`, registered as CTest target `nvme_pacer_fsm_test` in both `cpu-check` and `cpu-check-native`) and the Python simulator test suite (`tools/test_nvme_pacer_sim.py`).
+- **Operator trace simulator ([`tools/nvme_pacer_sim.py`](tools/nvme_pacer_sim.py)):** Models multi-reader cold arena loads (`46.84 GiB`, `48` layers x `3` roles x `32` chunks ~= `10.41 MiB/chunk`, `1.03 GiB/s` baseline, `6` default readers or `--readers 16` for the unbuffered path) across synthetic profiles (`cool`, `spike`, `sawtooth`, `ambient-hot`, illustrative `rc`) or replays numeric `runtime-telemetry-*.jsonl` logs against pacer and runtime-guard thresholds (`--profile-json`). Every simulator report is explicitly labeled as a **synthetic model — not a hardware measurement**.
+
+```bash
+# Deterministic C++ virtual-clock FSM test (zero sleeps) & Python simulator suite:
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iinclude tests/core/nvme_pacer_fsm_test.cpp -o /tmp/nvme_pacer_fsm_test
+/tmp/nvme_pacer_fsm_test tests/data/nvme_pacer_fsm_vectors.txt
+python3 tools/nvme_pacer_sim.py --profile ambient-hot --format text
+python3 -m pytest -q -p no:cacheprovider tools/test_nvme_pacer_sim.py
+```
 
 ---
 

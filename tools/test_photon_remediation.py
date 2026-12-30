@@ -14,6 +14,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -483,6 +484,80 @@ class FontLicenseComplianceTests(unittest.TestCase):
             blobs_by_svg.append(entries)
 
         self.assertEqual(blobs_by_svg[0], blobs_by_svg[1], "light and dark SVG WOFF2 payloads differ")
+
+
+class V02ReadmeAndLinksGuardsTests(unittest.TestCase):
+    def test_v0230_headline_numbers_and_legacy_anchors_preserved(self) -> None:
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for token in (
+            "Niko1221",
+            "c77572806996349b49995e4f98d41b5294d36a21",
+            "2,708 tok/s",
+            "2,709",
+            "2,385 tok/s",
+            "~14%",
+            "+13.5%",
+            "+13.6%",
+            "3,186",
+            "75.4 tok/s",
+            "85.8 tok/s",
+            "68.3%",
+            "922,245 / 1,351,223",
+            "2,051",
+            "66.3%",
+            "595,106 / 897,919",
+            "1,325",
+            "61.9 °C",
+            "68.9 °C",
+            "78.9 °C",
+            "131,705",
+            "0% >= 80 °C",
+            "2,048 MiB",
+            "0.000 ULP",
+            "148",
+            "154",
+        ):
+            self.assertIn(token, readme, f"missing preserved headline figure/credit {token!r} in README.md")
+
+        v02_heading = "## v0.2 Offline Verification & Systems Tooling"
+        upstream_heading = "## Upstream Strata Documentation & License"
+        self.assertIn(v02_heading, readme)
+        self.assertIn(upstream_heading, readme)
+        v02_pos = readme.index(v02_heading)
+        upstream_pos = readme.index(upstream_heading)
+        self.assertLess(v02_pos, upstream_pos)
+
+        legacy_anchors = (
+            '<a id="models"></a>',
+            '<a id="the-other-sizes"></a>',
+            '<a id="option-a-the-strata-app"></a>',
+            '<a id="option-b-the-terminal-one-line"></a>',
+            '<a id="option-c-let-your-ai-set-it-up"></a>',
+            '<a id="hardware"></a>',
+            '<a id="what-you-need"></a>',
+            '<a id="tools"></a>',
+            '<a id="using-it"></a>',
+            '<a id="guides"></a>',
+            '<a id="something-went-wrong"></a>',
+            '<a id="help"></a>',
+            '<a id="support-strata"></a>',
+        )
+        first_anchor_pos = readme.index(legacy_anchors[0])
+        for anchor in legacy_anchors:
+            pos = readme.index(anchor)
+            self.assertGreater(pos, v02_pos, f"legacy anchor {anchor} displaced above v0.2 section")
+            self.assertLess(pos, upstream_pos, f"legacy anchor {anchor} displaced below upstream heading")
+        between = readme[first_anchor_pos:upstream_pos]
+        self.assertNotIn("\n## ", between, "unexpected H2 heading between legacy anchors and upstream section")
+
+    def test_docs_local_links_and_anchors_resolve(self) -> None:
+        res = subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "check_links.py"), "--anchors"],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
 
 if __name__ == "__main__":

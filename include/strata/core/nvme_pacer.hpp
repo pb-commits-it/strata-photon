@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -185,10 +186,110 @@ inline bool next_nvme_pause_state(bool currently_paused, double cur_c, double ma
     return currently_paused;
 }
 
+/// Pure, clock-injected 3-state thermal gate for cold GGUF shard reads:
+/// `FullSpeed` -> `Paused` (up to `max_pause_ms`) -> `PacedFallback` -> `FullSpeed`.
+enum class NvmePacerMode {
+    FullSpeed,
+    Paused,
+    PacedFallback,
+};
+
+struct NvmePacerConfig {
+    double max_c = kDefaultArenaMaxNvmeC;
+    double hysteresis_c = kArenaNvmeHysteresisC;
+    int64_t max_pause_ms = 15000;
+    int fallback_sleep_ms = kDefaultPacedFallbackSleepMs;
+};
+
+struct NvmePacerStepResult {
+    NvmePacerMode prev = NvmePacerMode::FullSpeed;
+    NvmePacerMode next = NvmePacerMode::FullSpeed;
+    int64_t paused_elapsed_ms = 0;
+    bool entered_pause = false;
+    bool entered_fallback_direct = false;
+    bool expired_to_fallback = false;
+    bool resumed_full_speed = false;
+};
+
+class NvmePacerFsm {
+public:
+    explicit NvmePacerFsm(NvmePacerConfig cfg = {}) noexcept : cfg_(cfg) {
+        if (cfg_.fallback_sleep_ms <= 0) {
+            cfg_.fallback_sleep_ms = kDefaultPacedFallbackSleepMs;
+        }
+    }
+
+    NvmePacerMode mode() const noexcept { return mode_; }
+    bool paused() const noexcept { return mode_ == NvmePacerMode::Paused; }
+    bool paced_fallback() const noexcept { return mode_ == NvmePacerMode::PacedFallback; }
+    const NvmePacerConfig& config() const noexcept { return cfg_; }
+    int64_t pause_started_ms() const noexcept { return pause_started_ms_; }
+
+    int effective_chunk_sleep_ms(int configured_sleep_ms) const noexcept {
+        if (configured_sleep_ms > 0) return configured_sleep_ms;
+        return mode_ == NvmePacerMode::PacedFallback ? cfg_.fallback_sleep_ms : 0;
+    }
+
+    void reset() noexcept {
+        mode_ = NvmePacerMode::FullSpeed;
+        pause_started_ms_ = 0;
+    }
+
+    NvmePacerStepResult step(double cur_c, int64_t now_ms) noexcept {
+        NvmePacerStepResult r;
+        r.prev = mode_;
+        const bool was_throttled = (mode_ != NvmePacerMode::FullSpeed);
+        const bool want_throttled = next_nvme_pause_state(was_throttled, cur_c, cfg_.max_c, cfg_.hysteresis_c);
+
+        if (!was_throttled && want_throttled) {
+            if (cfg_.max_pause_ms > 0) {
+                mode_ = NvmePacerMode::Paused;
+                pause_started_ms_ = now_ms;
+                r.entered_pause = true;
+            } else {
+                mode_ = NvmePacerMode::PacedFallback;
+                r.entered_fallback_direct = true;
+            }
+        } else if (mode_ == NvmePacerMode::Paused && want_throttled) {
+            const int64_t elapsed = now_ms - pause_started_ms_;
+            r.paused_elapsed_ms = elapsed;
+            if (elapsed >= cfg_.max_pause_ms) {
+                mode_ = NvmePacerMode::PacedFallback;
+                r.expired_to_fallback = true;
+            }
+        } else if (was_throttled && !want_throttled) {
+            mode_ = NvmePacerMode::FullSpeed;
+            r.resumed_full_speed = true;
+        }
+        r.next = mode_;
+        return r;
+    }
+
+    bool expire_if_due(int64_t now_ms, int64_t* elapsed_ms_out = nullptr) noexcept {
+        if (mode_ != NvmePacerMode::Paused) return false;
+        const int64_t elapsed = now_ms - pause_started_ms_;
+        if (elapsed_ms_out != nullptr) {
+            *elapsed_ms_out = elapsed;
+        }
+        if (elapsed < cfg_.max_pause_ms) return false;
+        mode_ = NvmePacerMode::PacedFallback;
+        return true;
+    }
+
+private:
+    NvmePacerConfig cfg_{};
+    NvmePacerMode mode_ = NvmePacerMode::FullSpeed;
+    int64_t pause_started_ms_ = 0;
+};
+
 /// RAII background NVMe temperature monitor for multi-threaded GGUF shard loading.
 /// Pauses shard reads when Composite temperature reaches `max_c`, logs state transitions to stderr,
 /// and bounds full-stop pauses to `max_pause` before switching to per-chunk sleep pacing so an
 /// ambiently warm drive never stalls model loading indefinitely.
+///
+/// Thread-safety invariant: `fsm_` and `last_c_` are accessed ONLY while holding `mu_`.
+/// `paused_` and `paced_fallback_` atomics remain the lock-free hot-path mirror read by
+/// `paused()`, `paced_fallback()`, and `effective_chunk_sleep_ms()` from every loader reader thread.
 class ArenaNvmePacer {
 public:
     ArenaNvmePacer(double max_c,
@@ -210,7 +311,14 @@ public:
           wait_slice_(wait_slice),
           max_pause_(max_pause),
           fallback_sleep_ms_(fallback_sleep_ms > 0 ? fallback_sleep_ms : kDefaultPacedFallbackSleepMs),
-          log_stderr_(log_stderr) {
+          log_stderr_(log_stderr),
+          start_tp_(std::chrono::steady_clock::now()),
+          fsm_(NvmePacerConfig{
+              max_c,
+              kArenaNvmeHysteresisC,
+              static_cast<int64_t>(max_pause.count()),
+              fallback_sleep_ms > 0 ? fallback_sleep_ms : kDefaultPacedFallbackSleepMs,
+          }) {
         if (max_c_ > 0.0) {
             monitor_ = std::thread([this]() { run(); });
         }
@@ -223,8 +331,8 @@ public:
         {
             std::lock_guard<std::mutex> lk(mu_);
             stop_ = true;
-            paused_.store(false, std::memory_order_release);
-            paced_fallback_.store(false, std::memory_order_release);
+            fsm_.reset();
+            sync_atomics_locked();
         }
         cv_.notify_all();
         if (monitor_.joinable()) {
@@ -252,14 +360,24 @@ public:
     }
 
 private:
+    int64_t now_ms() const noexcept {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - start_tp_)
+            .count();
+    }
+
+    void sync_atomics_locked() noexcept {
+        paused_.store(fsm_.paused(), std::memory_order_release);
+        paced_fallback_.store(fsm_.paced_fallback(), std::memory_order_release);
+    }
+
     bool expire_pause_to_fallback_locked() noexcept {
-        if (!paused_.load(std::memory_order_relaxed)) return true;
-        const auto elapsed = std::chrono::steady_clock::now() - pause_started_;
-        if (elapsed < max_pause_) return false;
-        paused_.store(false, std::memory_order_release);
-        paced_fallback_.store(true, std::memory_order_release);
+        if (!fsm_.paused()) return true;
+        int64_t elapsed_ms = 0;
+        if (!fsm_.expire_if_due(now_ms(), &elapsed_ms)) return false;
+        sync_atomics_locked();
         if (log_stderr_) {
-            const double secs = std::chrono::duration<double>(elapsed).count();
+            const double secs = static_cast<double>(elapsed_ms) / 1000.0;
             std::fprintf(stderr,
                          "strata nvme pacer: NVMe Composite %.1f C stayed above %.1f C after %.1f s pause; "
                          "falling back to %d ms/chunk paced reads\n",
@@ -290,36 +408,34 @@ private:
                 }
             }
 
-            const bool was_paused = paused_.load(std::memory_order_relaxed);
-            const bool was_fallback = paced_fallback_.load(std::memory_order_relaxed);
-            const bool was_throttled = was_paused || was_fallback;
-            const bool want_throttled = next_nvme_pause_state(was_throttled, cur, max_c_);
+            const NvmePacerStepResult sr = fsm_.step(cur, now_ms());
+            sync_atomics_locked();
 
-            if (!was_throttled && want_throttled) {
-                if (max_pause_.count() > 0) {
-                    pause_started_ = std::chrono::steady_clock::now();
-                    paused_.store(true, std::memory_order_release);
-                    if (log_stderr_) {
-                        std::fprintf(stderr,
-                                     "strata nvme pacer: NVMe Composite %.1f C >= %.1f C cap; pausing GGUF shard reads "
-                                     "until <= %.1f C (max %.1f s before paced fallback)\n",
-                                     cur, max_c_, max_c_ - kArenaNvmeHysteresisC,
-                                     std::chrono::duration<double>(max_pause_).count());
-                    }
-                } else {
-                    paced_fallback_.store(true, std::memory_order_release);
-                    if (log_stderr_) {
-                        std::fprintf(stderr,
-                                     "strata nvme pacer: NVMe Composite %.1f C >= %.1f C cap; pacing GGUF shard reads "
-                                     "(%d ms/chunk) until <= %.1f C\n",
-                                     cur, max_c_, fallback_sleep_ms_, max_c_ - kArenaNvmeHysteresisC);
-                    }
+            if (sr.entered_pause) {
+                if (log_stderr_) {
+                    std::fprintf(stderr,
+                                 "strata nvme pacer: NVMe Composite %.1f C >= %.1f C cap; pausing GGUF shard reads "
+                                 "until <= %.1f C (max %.1f s before paced fallback)\n",
+                                 cur, max_c_, max_c_ - kArenaNvmeHysteresisC,
+                                 std::chrono::duration<double>(max_pause_).count());
                 }
-            } else if (was_paused && want_throttled) {
-                (void) expire_pause_to_fallback_locked();
-            } else if (was_throttled && !want_throttled) {
-                paused_.store(false, std::memory_order_release);
-                paced_fallback_.store(false, std::memory_order_release);
+            } else if (sr.entered_fallback_direct) {
+                if (log_stderr_) {
+                    std::fprintf(stderr,
+                                 "strata nvme pacer: NVMe Composite %.1f C >= %.1f C cap; pacing GGUF shard reads "
+                                 "(%d ms/chunk) until <= %.1f C\n",
+                                 cur, max_c_, fallback_sleep_ms_, max_c_ - kArenaNvmeHysteresisC);
+                }
+            } else if (sr.expired_to_fallback) {
+                if (log_stderr_) {
+                    const double secs = static_cast<double>(sr.paused_elapsed_ms) / 1000.0;
+                    std::fprintf(stderr,
+                                 "strata nvme pacer: NVMe Composite %.1f C stayed above %.1f C after %.1f s pause; "
+                                 "falling back to %d ms/chunk paced reads\n",
+                                 last_c_, max_c_ - kArenaNvmeHysteresisC, secs, fallback_sleep_ms_);
+                }
+                cv_.notify_all();
+            } else if (sr.resumed_full_speed) {
                 if (log_stderr_ && cur >= 0.0) {
                     std::fprintf(stderr,
                                  "strata nvme pacer: NVMe Composite cooled to %.1f C (<= %.1f C); "
@@ -331,8 +447,8 @@ private:
 
             cv_.wait_for(lk, poll_interval_, [this]() { return stop_ || abort_.load(std::memory_order_relaxed); });
         }
-        paused_.store(false, std::memory_order_release);
-        paced_fallback_.store(false, std::memory_order_release);
+        fsm_.reset();
+        sync_atomics_locked();
         cv_.notify_all();
     }
 
@@ -348,7 +464,8 @@ private:
     bool log_stderr_ = true;
     bool logged_all_nvme_fallback_ = false;
     double last_c_ = -1.0;
-    std::chrono::steady_clock::time_point pause_started_{};
+    std::chrono::steady_clock::time_point start_tp_{};
+    NvmePacerFsm fsm_{};   // guarded strictly by `mu_`
     mutable std::mutex mu_;
     mutable std::condition_variable cv_;
     bool stop_ = false;

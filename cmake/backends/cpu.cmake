@@ -80,6 +80,12 @@ if(STRATA_BUILD_TESTS)
   find_package(Threads REQUIRED)
   target_link_libraries(nvme_pacer_hysteresis_test PRIVATE Threads::Threads)
   add_test(NAME nvme_pacer_hysteresis_test COMMAND nvme_pacer_hysteresis_test)
+  add_executable(nvme_pacer_fsm_test tests/core/nvme_pacer_fsm_test.cpp)
+  target_include_directories(nvme_pacer_fsm_test PRIVATE include)
+  target_compile_features(nvme_pacer_fsm_test PRIVATE cxx_std_17)
+  add_test(NAME nvme_pacer_fsm_test
+           COMMAND nvme_pacer_fsm_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/nvme_pacer_fsm_vectors.txt
+           WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 if(STRATA_BUILD_TESTS OR STRATA_BUILD_CONVERSATION_TESTS)
   add_executable(message_boundary_test src/program/message_boundary_test.cpp)

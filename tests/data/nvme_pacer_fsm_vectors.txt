@@ -1,0 +1,58 @@
+# Shared golden FSM transition vectors for strata::core::NvmePacerFsm
+# Consumed by both tests/core/nvme_pacer_fsm_test.cpp and tools/test_nvme_pacer_sim.py
+#
+# Record formats:
+#   CASE <name> max_c=<f> hysteresis_c=<f> max_pause_ms=<i64> fallback_sleep_ms=<int> configured_sleep_ms=<int>
+#   STEP <now_ms> <cur_c> <expected_mode:FullSpeed|Paused|PacedFallback> <expected_sleep_ms>
+#   EXPIRE <now_ms> <expected_expired:0|1> <expected_mode:FullSpeed|Paused|PacedFallback> <expected_sleep_ms>
+
+CASE standard_hysteresis max_c=67.5 hysteresis_c=1.5 max_pause_ms=15000 fallback_sleep_ms=25 configured_sleep_ms=0
+STEP 0 67.4 FullSpeed 0
+STEP 500 67.5 Paused 0
+STEP 1000 67.0 Paused 0
+STEP 1500 66.01 Paused 0
+STEP 2000 66.0 FullSpeed 0
+STEP 2500 66.5 FullSpeed 0
+
+CASE exact_expiry_and_reentry max_c=67.5 hysteresis_c=1.5 max_pause_ms=15000 fallback_sleep_ms=25 configured_sleep_ms=0
+STEP 0 65.0 FullSpeed 0
+STEP 1000 68.0 Paused 0
+STEP 15999 68.0 Paused 0
+STEP 16000 68.0 PacedFallback 25
+STEP 20000 66.5 PacedFallback 25
+STEP 21000 66.01 PacedFallback 25
+STEP 22000 66.0 FullSpeed 0
+STEP 23000 67.5 Paused 0
+STEP 37999 67.5 Paused 0
+STEP 38000 67.5 PacedFallback 25
+STEP 39000 65.5 FullSpeed 0
+
+CASE direct_fallback_zero_pause max_c=67.5 hysteresis_c=1.5 max_pause_ms=0 fallback_sleep_ms=25 configured_sleep_ms=0
+STEP 0 67.4 FullSpeed 0
+STEP 500 67.5 PacedFallback 25
+STEP 1000 66.5 PacedFallback 25
+STEP 1500 66.01 PacedFallback 25
+STEP 2000 66.0 FullSpeed 0
+
+CASE sensor_dropout_clears_paused_and_fallback max_c=67.5 hysteresis_c=1.5 max_pause_ms=1000 fallback_sleep_ms=25 configured_sleep_ms=0
+STEP 0 70.0 Paused 0
+STEP 200 -1.0 FullSpeed 0
+STEP 500 70.0 Paused 0
+STEP 1500 70.0 PacedFallback 25
+STEP 2000 -1.0 FullSpeed 0
+
+CASE runtime_disable_max_c_zero max_c=0.0 hysteresis_c=1.5 max_pause_ms=15000 fallback_sleep_ms=25 configured_sleep_ms=0
+STEP 0 90.0 FullSpeed 0
+STEP 500 100.0 FullSpeed 0
+
+CASE configured_sleep_precedence max_c=67.5 hysteresis_c=1.5 max_pause_ms=0 fallback_sleep_ms=25 configured_sleep_ms=40
+STEP 0 60.0 FullSpeed 40
+STEP 500 70.0 PacedFallback 40
+STEP 1000 65.0 FullSpeed 40
+
+CASE expire_if_due_boundary max_c=67.5 hysteresis_c=1.5 max_pause_ms=5000 fallback_sleep_ms=30 configured_sleep_ms=0
+STEP 100 68.0 Paused 0
+EXPIRE 5099 0 Paused 0
+EXPIRE 5100 1 PacedFallback 30
+EXPIRE 6000 0 PacedFallback 30
+STEP 7000 66.0 FullSpeed 0
