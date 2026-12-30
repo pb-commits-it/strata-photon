@@ -154,6 +154,16 @@ python3 tools/photon_trace_analyzer.py <trace.log> --cut compare --cache-replay 
 python3 -m pytest -q -p no:cacheprovider tools/test_photon_trace_analyzer.py
 ```
 
+### 3. Launch-Profile JSON Schema & Grounded Hardware-Fit Validator
+
+- **Schema ([`configs/launch-profile.schema.json`](configs/launch-profile.schema.json)) & CLI ([`tools/validate_photon_config.py`](tools/validate_photon_config.py)):** Validates `strata-photon/launch-profile/v1` profiles against Draft 2020-12 schema constraints (`draft_mode` in `auto | mtp | dflash2 | off`), `src/program/generate.cpp` CLI flags (with distinct `--serve` reasons for `--spec`, `--prefill`, `--native`, and `--max-context`), `data/settings-register.json` active settings, fused type IDs (`{16, 17, 18, 21, 22}`), thermal monotonicity, `--example-mode` path neutrality, and loopback bind-host guidance.
+- **Grounded RAM/VRAM estimates:** Computes static RAM and VRAM budgets from the codebase's own constants (`4.44 GiB` Flash-Next dense weights excluding 32K `int8` KV cache, `1,082 MiB` MTP / `890 MiB` DFlash2 drafter, `700 MiB` reserve, `256 MiB` late alloc, `10 GiB` system headroom, `2 GiB` staging, and `auto_conversation_cache_mib`). The host RAM advisory is explicitly labeled as a **conservative estimate** (the `10 GiB` headroom overlaps part of engine staging and conversation-cache sizing starts from post-load RAM) — on the `64 GB` reference profile it exits `0` under `--example-mode` while surfacing the tight-RAM advisory consistent with the published `< 2,048 MiB` safety stops (and exits `1` under `--strict`).
+
+```bash
+python3 tools/validate_photon_config.py configs/strata-q8g-128k-lossless.example.json --example-mode --format text
+python3 -m pytest -q -p no:cacheprovider tools/test_validate_photon_config.py
+```
+
 ---
 
 <a id="models"></a>

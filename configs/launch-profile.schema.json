@@ -1,0 +1,229 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "strata-photon/launch-profile/v1",
+  "title": "Strata Photon Launch Profile v1",
+  "description": "Machine-readable schema for Strata Photon reference and operator launch profiles.",
+  "type": "object",
+  "required": [
+    "schema",
+    "model",
+    "hardware_profile",
+    "engine_cli_example",
+    "server",
+    "environment",
+    "thermal_guard"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "strata-photon/launch-profile/v1"
+    },
+    "model": {
+      "type": "object",
+      "required": [
+        "repository",
+        "quantization",
+        "served_model_id",
+        "expert_arena_gib",
+        "gguf_path",
+        "pack_dir"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "quantization": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+$"
+        },
+        "served_model_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expert_arena_gib": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 2048
+        },
+        "gguf_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pack_dir": {
+          "type": "string"
+        }
+      }
+    },
+    "hardware_profile": {
+      "type": "object",
+      "required": [
+        "gpu",
+        "cpu",
+        "ram_gib",
+        "storage"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gpu": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cpu": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ram_gib": {
+          "type": "number",
+          "minimum": 8,
+          "maximum": 4096
+        },
+        "storage": {
+          "type": "string",
+          "minLength": 1
+        },
+        "vram_gib": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "backend": {
+          "type": "string",
+          "enum": ["cuda", "hip", "sycl", "metal"]
+        }
+      }
+    },
+    "engine_cli_example": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "engine_cli_mtp_optional": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "server": {
+      "type": "object",
+      "required": [
+        "http_frontend",
+        "bind_host",
+        "bind_port",
+        "ctx_len",
+        "draft_mode",
+        "arithmetic"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "http_frontend": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bind_host": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bind_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "bind_note": {
+          "type": "string"
+        },
+        "ctx_len": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 1048576
+        },
+        "draft_mode": {
+          "type": "string",
+          "enum": ["auto", "mtp", "dflash2", "off"]
+        },
+        "mtp_note": {
+          "type": "string"
+        },
+        "arithmetic": {
+          "type": "string",
+          "enum": ["lossless_0ulp", "default"]
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^STRATA_[A-Z0-9_]+$"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "thermal_guard": {
+      "type": "object",
+      "required": [
+        "arena_load_cap_c",
+        "arena_hysteresis_c",
+        "arena_max_pause_sec",
+        "arena_paced_fallback_ms",
+        "runtime_soft_pace_c",
+        "runtime_hard_stop_c",
+        "cpu_hard_stop_c",
+        "gpu_hard_stop_c",
+        "min_mem_available_mib"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "arena_load_cap_c": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "arena_hysteresis_c": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 15
+        },
+        "arena_max_pause_sec": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 300
+        },
+        "arena_paced_fallback_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5000
+        },
+        "runtime_soft_pace_c": {
+          "type": "number",
+          "minimum": 40,
+          "maximum": 105
+        },
+        "runtime_hard_stop_c": {
+          "type": "number",
+          "minimum": 45,
+          "maximum": 110
+        },
+        "cpu_hard_stop_c": {
+          "type": "number",
+          "minimum": 50,
+          "maximum": 110
+        },
+        "gpu_hard_stop_c": {
+          "type": "number",
+          "minimum": 50,
+          "maximum": 100
+        },
+        "min_mem_available_mib": {
+          "type": "integer",
+          "minimum": 256
+        }
+      }
+    }
+  }
+}
