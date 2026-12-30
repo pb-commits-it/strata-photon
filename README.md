@@ -144,6 +144,16 @@ python3 tools/nvme_pacer_sim.py --profile ambient-hot --format text
 python3 -m pytest -q -p no:cacheprovider tools/test_nvme_pacer_sim.py
 ```
 
+### 2. Prompt-Cache Prefix-Hit & Prefill-Chunking Offline Trace Analyzer
+
+- **CLI ([`tools/photon_trace_analyzer.py`](tools/photon_trace_analyzer.py)):** Parses strictly numeric telemetry fields across engine `stderr` logs, `serve/server.py` request echoes (`cancelled = None` unknown), engine `stdout` protocol streams (`RESUME` / `PP` / `DONE`), and numeric JSONL traces.
+- **Analytics & exact header parity:** Computes nearest-rank quantiles (`median_lower`, `median_midpoint`, `p10`, `p90`, `p95`, aggregate MTP draft acceptance, cold-start vs warm-prefix reuse) over completed requests (`gen >= 1`, non-cancelled by default), evaluates the pure chunking functions of [`include/strata/prefill/equal_cut_rule.hpp`](include/strata/prefill/equal_cut_rule.hpp) (`pure_equal_cut_rule_arithmetic_only` scope; live chunk choice also depends on `equal_cut::pick`, VRAM loan fit, and runtime `stream_all_min_tokens()`), and replays conversation-cache checkpoint eviction (`lru` vs `spread`, with `--prompt-cache-tail` and `--pin-prefix`) matching [`include/strata/program/conv_cache.hpp`](include/strata/program/conv_cache.hpp).
+
+```bash
+python3 tools/photon_trace_analyzer.py <trace.log> --cut compare --cache-replay --format json
+python3 -m pytest -q -p no:cacheprovider tools/test_photon_trace_analyzer.py
+```
+
 ---
 
 <a id="models"></a>
