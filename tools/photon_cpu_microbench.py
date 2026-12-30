@@ -26,7 +26,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -37,12 +37,23 @@ DEFAULT_ARMS: tuple[tuple[str, dict[str, str]], ...] = (
     ("avx2_forced", {"STRATA_FORCE_ISA": "avx2"}),
 )
 
+# ISA requirements matching Strata's cpu_avx512_ok() / cpu_avx2_ok() in src/kernels/cpu/expert_layout.cpp.
+REQUIRED_AVX512_FLAGS: tuple[str, ...] = ("avx512f", "avx512bw", "avx512vl", "avx512_vnni", "avx512vbmi")
+REQUIRED_AVX2_FLAGS: tuple[str, ...] = ("avx2",)
+ARM_REQUIRED_ISA: dict[str, str] = {
+    "zen5_asm": "avx512",
+    "avx512_vbmi_cpp": "avx512",
+    "avx512_no_vbmi": "avx512",
+    "avx2_forced": "avx2",
+}
+
 # Default pairs: /iq4_nl is a representative down-projection default because the served model's
 # down-projection format is not documented in the repository; --part defaults to `gu` (Gate+Up).
 DEFAULT_PAIRS = "iq3_s/iq4_nl,iq2_s/iq4_nl,iq3_xxs/iq4_nl"
 QUANT_BENCH_TYPES = ("iq3_s", "iq2_s", "iq3_xxs", "iq4_nl")
 QUANT_BENCH_ARITHS = ("avx2", "generic")
 
+_KQ_HEADER_RE = re.compile(r"^kq_cpu_bench:\s*(.+?)\s*\(avx2\s+([01]),\s*avx512\s+([01])\)")
 _KQ_PAIR_RE = re.compile(r"^([A-Za-z0-9_]+/[A-Za-z0-9_]+):\s+\d+\s+experts\s+of\b")
 _KQ_LINE_RE = re.compile(
     r"nt\s+(\d+)\s+threads\s+(\d+):\s+([\d.]+)\s+GB/s of weights\s+\(([\d.]+)\s+ms per expert per thread\)"
@@ -58,8 +69,71 @@ BUILD_INSTRUCTIONS = (
 
 
 # ------------------------------------------------------------------------------
-# Parsers & statistics
+# Host CPU ISA detection & benchmark parsers
 # ------------------------------------------------------------------------------
+
+
+def detect_host_cpu_flags(
+    *,
+    cpuinfo_path: Path = Path("/proc/cpuinfo"),
+    cpu_flags: Iterable[str] | None = None,
+) -> tuple[set[str] | None, str]:
+    """Detect lowercase host CPU ISA flags from an injected flag set or Linux /proc/cpuinfo."""
+    if cpu_flags is not None:
+        return {str(f).strip().lower() for f in cpu_flags if str(f).strip()}, "injected"
+    if cpuinfo_path.is_file():
+        try:
+            for line in cpuinfo_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                m = re.match(r"^(?:flags|Features)\s*:\s*(.+)$", line)
+                if m:
+                    return {tok.strip().lower() for tok in m.group(1).split() if tok.strip()}, "proc_cpuinfo"
+        except OSError:
+            pass
+    return None, "unavailable"
+
+
+def summarize_host_isa(flags: set[str] | None, source: str) -> dict[str, Any]:
+    if flags is None:
+        return {
+            "source": source,
+            "avx2": None,
+            "avx512f": None,
+            "avx512vbmi": None,
+            "avx512_strata_ok": None,
+            "missing_avx512_flags": [],
+        }
+    missing_512 = [f for f in REQUIRED_AVX512_FLAGS if f not in flags]
+    return {
+        "source": source,
+        "avx2": all(f in flags for f in REQUIRED_AVX2_FLAGS),
+        "avx512f": "avx512f" in flags,
+        "avx512vbmi": "avx512vbmi" in flags,
+        "avx512_strata_ok": len(missing_512) == 0,
+        "missing_avx512_flags": missing_512,
+    }
+
+
+def check_arm_pre_run_isa(arm_name: str, host_isa: dict[str, Any]) -> tuple[bool, str | None]:
+    req = ARM_REQUIRED_ISA.get(arm_name)
+    if req == "avx512" and host_isa["avx512_strata_ok"] is False:
+        missing = ", ".join(host_isa["missing_avx512_flags"])
+        return False, f"skipped (host lacks required AVX-512 ISA: missing {missing})"
+    if req == "avx2" and host_isa["avx2"] is False:
+        return False, "skipped (host lacks required AVX2 ISA: missing avx2)"
+    return True, None
+
+
+def parse_kq_cpu_bench_header(text: str) -> dict[str, Any] | None:
+    """Parse kq_cpu_bench's banner line: `kq_cpu_bench: <cpu> (avx2 <0|1>, avx512 <0|1>), ...`."""
+    for raw in text.splitlines():
+        m = _KQ_HEADER_RE.match(raw.strip())
+        if m:
+            return {
+                "cpu": m.group(1).strip(),
+                "avx2": int(m.group(2)),
+                "avx512": int(m.group(3)),
+            }
+    return None
 
 
 def parse_kq_cpu_bench_output(text: str) -> list[dict[str, Any]]:
@@ -289,9 +363,16 @@ def _git_short_sha(repo_root: Path = ROOT) -> str:
         )
         if r.returncode == 0:
             return r.stdout.strip()
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         pass
     return "unknown"
+
+
+def _split_cmd(raw: str) -> list[str]:
+    parts = shlex.split(raw, posix=(os.name != "nt"))
+    if os.name == "nt":
+        parts = [p[1:-1] if len(p) >= 2 and p[0] == p[-1] == '"' else p for p in parts]
+    return parts
 
 
 # ------------------------------------------------------------------------------
@@ -317,6 +398,8 @@ def run_microbench(
     dry_run: bool = False,
     sysfs_root: Path = Path("/sys"),
     meminfo_path: Path = Path("/proc/meminfo"),
+    cpuinfo_path: Path = Path("/proc/cpuinfo"),
+    cpu_flags: Iterable[str] | None = None,
     max_temp_delta_c: float = 10.0,
     cooldown_c: float | None = None,
     cooldown_timeout_s: float = 60.0,
@@ -341,7 +424,32 @@ def run_microbench(
         qb_bin = resolve_binary(build_dir, "quant_bench")
         resolved_qb_cmd = [str(qb_bin)] if qb_bin is not None else None
 
+    detected_flags, flags_source = detect_host_cpu_flags(cpuinfo_path=cpuinfo_path, cpu_flags=cpu_flags)
+    host_isa = summarize_host_isa(detected_flags, flags_source)
     telemetry_before = sample_host_telemetry(sysfs_root=sysfs_root, meminfo_path=meminfo_path)
+
+    runnable_arms: list[tuple[str, dict[str, str]]] = []
+    arm_availability: dict[str, dict[str, Any]] = {}
+    for arm_name, env_ov in arm_list:
+        req = ARM_REQUIRED_ISA.get(arm_name)
+        ok, skip_reason = check_arm_pre_run_isa(arm_name, host_isa)
+        if not ok:
+            arm_availability[arm_name] = {
+                "status": "skipped",
+                "required_isa": req,
+                "effective_isa": None,
+                "observed_header_isa": None,
+                "reason": skip_reason,
+            }
+        else:
+            runnable_arms.append((arm_name, env_ov))
+            arm_availability[arm_name] = {
+                "status": "planned" if dry_run else "pending",
+                "required_isa": req,
+                "effective_isa": None,
+                "observed_header_isa": None,
+                "reason": None,
+            }
 
     kq_args = [
         "--pairs",
@@ -370,6 +478,8 @@ def run_microbench(
             "cpu_count": os.cpu_count(),
             "privacy_note": "Hostname and username intentionally omitted; repo and home paths redacted.",
         },
+        "host_isa": host_isa,
+        "arm_availability": arm_availability,
         "config": {
             "pairs": pair_list,
             "pair_assumption": (
@@ -394,11 +504,18 @@ def run_microbench(
         "results": {},
     }
 
+    skipped_names = [name for name, info in arm_availability.items() if info["status"] == "skipped"]
+    if skipped_names:
+        report["advisories"].append(
+            f"Skipped arm(s) unsupported by host CPU ISA: {', '.join(skipped_names)} "
+            f"(missing AVX-512 flags: {', '.join(host_isa['missing_avx512_flags']) or 'required ISA'})."
+        )
+
     if dry_run:
         report["status"] = "dry_run"
         base_cmd = resolved_kq_cmd or [str(build_dir / "kq_cpu_bench")]
         for r in range(rounds):
-            for arm_name, env_ov in rotated_arms(arm_list, r):
+            for arm_name, env_ov in rotated_arms(runnable_arms, r):
                 report["commands_run"].append(
                     {
                         "round": r,
@@ -426,7 +543,7 @@ def run_microbench(
     cells: dict[tuple[str, int, int], dict[str, dict[str, list[float]]]] = {}
 
     for r in range(rounds):
-        if r > 0 and cooldown_c is not None:
+        if r > 0 and cooldown_c is not None and runnable_arms:
             t_wait0 = time.monotonic()
             timed_out = False
             while True:
@@ -447,7 +564,7 @@ def run_microbench(
                 }
             )
 
-        for arm_name, env_ov in rotated_arms(arm_list, r):
+        for arm_name, env_ov in rotated_arms(runnable_arms, r):
             env = dict(os.environ)
             # Clear arm control variables so prior env does not contaminate another arm.
             for k in ("STRATA_NO_ZEN5_ASM", "STRATA_NO_IQ512_VBMI", "STRATA_FORCE_ISA", "STRATA_FORCE_AVX2"):
@@ -469,11 +586,66 @@ def run_microbench(
                         "round": r,
                         "arm": arm_name,
                         "returncode": proc.returncode,
+                        "reason": "non_zero_exit",
                         "stderr_tail": redact_text(proc.stderr.strip()[-400:]),
                     }
                 )
+                if arm_availability[arm_name]["status"] == "pending":
+                    arm_availability[arm_name]["status"] = "failed"
+                    arm_availability[arm_name]["reason"] = f"non-zero exit code {proc.returncode}"
                 continue
+
+            req_isa = ARM_REQUIRED_ISA.get(arm_name)
+            hdr = parse_kq_cpu_bench_header(proc.stdout)
+            if hdr is not None:
+                obs_isa = {"avx2": hdr["avx2"], "avx512": hdr["avx512"]}
+                eff_isa = "avx512" if hdr["avx512"] else ("avx2" if hdr["avx2"] else "scalar")
+                arm_availability[arm_name]["observed_header_isa"] = obs_isa
+                arm_availability[arm_name]["effective_isa"] = eff_isa
+                if req_isa == "avx512" and hdr["avx512"] == 0:
+                    arm_availability[arm_name]["status"] = "unavailable"
+                    arm_availability[arm_name]["reason"] = (
+                        f"unavailable (binary reported avx512=0, effective_isa={eff_isa}; "
+                        "host lacks required AVX-512 ISA)"
+                    )
+                    continue
+                if req_isa == "avx2" and hdr["avx2"] == 0:
+                    arm_availability[arm_name]["status"] = "unavailable"
+                    arm_availability[arm_name]["reason"] = (
+                        f"unavailable (binary reported avx2=0, effective_isa={eff_isa}; "
+                        "host lacks required AVX2 ISA)"
+                    )
+                    continue
+            elif arm_availability[arm_name]["effective_isa"] is None:
+                if req_isa == "avx512" and host_isa["avx512_strata_ok"] is True:
+                    arm_availability[arm_name]["effective_isa"] = "avx512"
+                elif req_isa == "avx2" and host_isa["avx2"] is True:
+                    arm_availability[arm_name]["effective_isa"] = "avx2"
+                else:
+                    arm_availability[arm_name]["effective_isa"] = "unknown"
+
             parsed = parse_kq_cpu_bench_output(proc.stdout)
+            if not parsed:
+                report["failed"].append(
+                    {
+                        "round": r,
+                        "arm": arm_name,
+                        "returncode": proc.returncode,
+                        "reason": "no_parsed_results",
+                        "diagnostic": (
+                            f"arm {arm_name!r} exited 0 but produced 0 parsed kq_cpu_bench result rows "
+                            "(check --pairs spelling or binary output)"
+                        ),
+                        "stdout_tail": redact_text(proc.stdout.strip()[-400:]),
+                        "stderr_tail": redact_text(proc.stderr.strip()[-400:]),
+                    }
+                )
+                if arm_availability[arm_name]["status"] == "pending":
+                    arm_availability[arm_name]["status"] = "error"
+                    arm_availability[arm_name]["reason"] = "0 parsed result rows from kq_cpu_bench"
+                continue
+
+            arm_availability[arm_name]["status"] = "ok"
             for row in parsed:
                 key = (row["pair"], row["nt"], row["threads"])
                 arm_map = cells.setdefault(key, {})
@@ -481,23 +653,36 @@ def run_microbench(
                 bucket["gbs"].append(row["gbs"])
                 bucket["ms"].append(row["ms_per_expert"])
 
-    # Aggregate statistics & compute speedups vs avx2_forced and avx512_vbmi_cpp.
+    unavailable_names = [name for name, info in arm_availability.items() if info["status"] == "unavailable"]
+    if unavailable_names:
+        report["advisories"].append(
+            f"Marked arm(s) unavailable from binary ISA header (no fallback numbers or speedups reported): "
+            f"{', '.join(unavailable_names)}."
+        )
+
+    # Aggregate statistics & compute speedups strictly across verified runnable arms.
     for key in sorted(cells.keys()):
         pair, nt, th = key
         cell_id = f"{pair}|nt={nt}|threads={th}"
         arm_summaries: dict[str, Any] = {}
         for arm_name, _ in arm_list:
+            if arm_availability[arm_name]["status"] != "ok":
+                continue
             b = cells[key].get(arm_name)
             if not b or not b["gbs"]:
                 continue
             st = summarize_samples(b["gbs"])
             arm_summaries[arm_name] = {
+                "status": "ok",
+                "effective_isa": arm_availability[arm_name]["effective_isa"],
                 "rounds_gbs": [round(x, 4) for x in b["gbs"]],
                 "rounds_ms_per_expert": [round(x, 4) for x in b["ms"]],
                 **st,
                 "speedup_vs_avx2": None,
                 "speedup_vs_no_asm": None,
             }
+        if not arm_summaries:
+            continue
         avx2_med = arm_summaries.get("avx2_forced", {}).get("median")
         no_asm_med = arm_summaries.get("avx512_vbmi_cpp", {}).get("median")
         for arm_name, entry in arm_summaries.items():
@@ -533,12 +718,27 @@ def run_microbench(
                                 "round": -1,
                                 "arm": f"quant_bench:{arith}:{qtype}",
                                 "returncode": proc.returncode,
+                                "reason": "non_zero_exit",
                                 "stderr_tail": redact_text(proc.stderr.strip()[-400:]),
                             }
                         )
                         continue
-                    qb_rows.extend(parse_quant_bench_output(proc.stdout, arith=arith))
-            report["quant_bench"] = {"status": "ok", "rows": qb_rows}
+                    qparsed = parse_quant_bench_output(proc.stdout, arith=arith)
+                    if not qparsed:
+                        report["failed"].append(
+                            {
+                                "round": -1,
+                                "arm": f"quant_bench:{arith}:{qtype}",
+                                "returncode": proc.returncode,
+                                "reason": "no_parsed_results",
+                                "diagnostic": f"quant_bench:{arith}:{qtype} exited 0 but produced 0 parsed rows",
+                                "stdout_tail": redact_text(proc.stdout.strip()[-400:]),
+                                "stderr_tail": redact_text(proc.stderr.strip()[-400:]),
+                            }
+                        )
+                        continue
+                    qb_rows.extend(qparsed)
+            report["quant_bench"] = {"status": "ok" if qb_rows else "error", "rows": qb_rows}
 
     telemetry_after = sample_host_telemetry(sysfs_root=sysfs_root, meminfo_path=meminfo_path)
     report["telemetry_after"] = telemetry_after
@@ -556,8 +756,31 @@ def run_microbench(
             f"CPU temperature drifted by {t_a - t_b:+.2f} C (exceeds --max-temp-delta-c {max_temp_delta_c:.1f} C)."
         )
 
-    if report["failed"] and not report["results"]:
-        report["status"] = "failed"
+    # Fail-closed final status evaluation (RC2).
+    no_result_failures = [f for f in report["failed"] if f.get("reason") == "no_parsed_results"]
+    if not runnable_arms:
+        report["status"] = "error"
+        report["error_kind"] = "no_runnable_arms"
+        report["reason"] = "No benchmark arms are supported on this host CPU ISA."
+    elif not report["results"]:
+        report["status"] = "error"
+        if no_result_failures:
+            report["error_kind"] = "no_results"
+            report["reason"] = (
+                f"Live benchmark produced 0 parsed results across {len(no_result_failures)} invocation(s) "
+                "(check --pairs spelling or binary output)."
+            )
+        elif report["failed"]:
+            report["error_kind"] = "all_failed"
+            report["reason"] = f"All {len(report['failed'])} benchmark invocation(s) failed."
+        else:
+            report["error_kind"] = "all_arms_unavailable"
+            report["reason"] = "All executed benchmark arms reported unavailable ISA in binary header."
+    elif no_result_failures:
+        report["status"] = "error"
+        report["error_kind"] = "arm_no_results"
+        bad_arms = sorted({f["arm"] for f in no_result_failures})
+        report["reason"] = f"Live benchmark arm(s) produced 0 parsed results: {', '.join(bad_arms)}."
     elif report["failed"]:
         report["status"] = "partial_failure"
 
@@ -595,15 +818,28 @@ def format_markdown(report: dict[str, Any]) -> str:
         lines.append(f"Not run: {report.get('reason', 'binary missing')}. Build with: `{report.get('build_instructions', BUILD_INSTRUCTIONS)}`")
         return "\n".join(lines) + "\n"
 
+    if report["status"] == "error":
+        lines.append(f"**Error (`{report.get('error_kind', 'error')}`):** {report.get('reason', 'benchmark failed')}")
+        lines.append("")
+
+    arm_avail = report.get("arm_availability", {})
+    non_ok_arms = [(name, info) for name, info in arm_avail.items() if info.get("status") in ("skipped", "unavailable")]
+    if non_ok_arms:
+        lines.append("## Arm ISA Availability")
+        for name, info in non_ok_arms:
+            lines.append(f"- `{name}`: `{info['status']}` — {info.get('reason', '')}")
+        lines.append("")
+
     if report["results"]:
-        lines.append("| Pair | nt | Threads | Arm | Median GB/s | Min–Max GB/s | CV % | vs AVX2 | vs No-ASM |")
-        lines.append("| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |")
+        lines.append("| Pair | nt | Threads | Arm | Effective ISA | Median GB/s | Min–Max GB/s | CV % | vs AVX2 | vs No-ASM |")
+        lines.append("| --- | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: |")
         for cell in report["results"].values():
             for arm_name, st in cell["arms"].items():
                 vs_a2 = f"{st['speedup_vs_avx2']:.3f}x" if st["speedup_vs_avx2"] is not None else "n/a"
                 vs_na = f"{st['speedup_vs_no_asm']:.3f}x" if st["speedup_vs_no_asm"] is not None else "n/a"
+                eff_isa = st.get("effective_isa") or "unknown"
                 lines.append(
-                    f"| `{cell['pair']}` | {cell['nt']} | {cell['threads']} | `{arm_name}` | "
+                    f"| `{cell['pair']}` | {cell['nt']} | {cell['threads']} | `{arm_name}` | `{eff_isa}` | "
                     f"{st['median']:.2f} | {st['min']:.2f}–{st['max']:.2f} | {st['cv_pct']:.2f}% | {vs_a2} | {vs_na} |"
                 )
         lines.append("")
@@ -617,7 +853,8 @@ def format_markdown(report: dict[str, Any]) -> str:
     if report["failed"]:
         lines.append("## Failed Invocations")
         for f in report["failed"]:
-            lines.append(f"- round={f['round']} arm=`{f['arm']}` rc={f['returncode']}")
+            reason = f.get("reason", "failed")
+            lines.append(f"- round={f['round']} arm=`{f['arm']}` rc={f['returncode']} reason=`{reason}`")
         lines.append("")
 
     if "synthetic_pacer_sim" in report:
@@ -650,15 +887,26 @@ def format_text(report: dict[str, Any]) -> str:
         return "\n".join(lines)
     if report["status"] == "dry_run":
         lines.append(f"  dry_run: planned {len(report['commands_run'])} interleaved arm invocations")
+        for name, info in report.get("arm_availability", {}).items():
+            if info.get("status") in ("skipped", "unavailable"):
+                lines.append(f"  arm {name:<16s} {info['status']}: {info.get('reason', '')}")
         return "\n".join(lines)
+
+    for name, info in report.get("arm_availability", {}).items():
+        if info.get("status") in ("skipped", "unavailable"):
+            lines.append(f"  arm {name:<16s} {info['status']}: {info.get('reason', '')}")
+
+    if report["status"] == "error":
+        lines.append(f"  ERROR ({report.get('error_kind', 'error')}): {report.get('reason', '')}")
 
     for cell in report["results"].values():
         lines.append(f"  {cell['pair']} nt={cell['nt']} threads={cell['threads']}:")
         for arm_name, st in cell["arms"].items():
             vs_a2 = f"{st['speedup_vs_avx2']:.3f}x" if st["speedup_vs_avx2"] is not None else "n/a"
             vs_na = f"{st['speedup_vs_no_asm']:.3f}x" if st["speedup_vs_no_asm"] is not None else "n/a"
+            eff_isa = st.get("effective_isa") or "unknown"
             lines.append(
-                f"    {arm_name:<16s} med={st['median']:6.2f} GB/s [{st['min']:.2f}..{st['max']:.2f}] "
+                f"    {arm_name:<16s} isa={eff_isa:<6s} med={st['median']:6.2f} GB/s [{st['min']:.2f}..{st['max']:.2f}] "
                 f"cv={st['cv_pct']:5.2f}% vs_avx2={vs_a2} vs_no_asm={vs_na}"
             )
     lines.append(
@@ -706,6 +954,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--include-pacer-sim", action="store_true", help="Opt-in: append strictly labeled synthetic pacer simulation")
     ap.add_argument("--sysfs-root", type=Path, default=Path("/sys"), help="Linux sysfs root (default: /sys)")
     ap.add_argument("--meminfo-path", type=Path, default=Path("/proc/meminfo"), help="Linux meminfo path (default: /proc/meminfo)")
+    ap.add_argument("--cpuinfo-path", type=Path, default=Path("/proc/cpuinfo"), help="Linux cpuinfo path for ISA detection (default: /proc/cpuinfo)")
+    ap.add_argument("--cpu-flags", type=str, default=None, help="Optional comma-separated CPU ISA flags override (for testing/emulation)")
     ap.add_argument("--max-temp-delta-c", type=float, default=10.0, help="Advisory threshold for CPU temp drift in C (default: 10.0)")
     ap.add_argument("--cooldown-c", type=float, default=None, help="Optional CPU temp ceiling (C) to cool down to between rounds")
     ap.add_argument("--cooldown-timeout-s", type=float, default=60.0, help="Cooldown gate timeout in seconds (default: 60.0)")
@@ -730,8 +980,9 @@ def main(argv: list[str] | None = None) -> int:
     threads = [int(x.strip()) for x in threads_raw.split(",") if x.strip()]
     nts = [int(x.strip()) for x in nt_raw.split(",") if x.strip()]
 
-    bench_cmd = shlex.split(args.bench_cmd, posix=(os.name != "nt")) if args.bench_cmd else None
-    qb_cmd = shlex.split(args.quant_bench_cmd, posix=(os.name != "nt")) if args.quant_bench_cmd else None
+    bench_cmd = _split_cmd(args.bench_cmd) if args.bench_cmd else None
+    qb_cmd = _split_cmd(args.quant_bench_cmd) if args.quant_bench_cmd else None
+    cpu_flags = [f.strip() for f in args.cpu_flags.split(",") if f.strip()] if args.cpu_flags is not None else None
 
     report = run_microbench(
         build_dir=args.build_dir,
@@ -749,6 +1000,8 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         sysfs_root=args.sysfs_root,
         meminfo_path=args.meminfo_path,
+        cpuinfo_path=args.cpuinfo_path,
+        cpu_flags=cpu_flags,
         max_temp_delta_c=args.max_temp_delta_c,
         cooldown_c=args.cooldown_c,
         cooldown_timeout_s=args.cooldown_timeout_s,
@@ -761,7 +1014,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2))
     else:
         print(format_text(report))
-    return 1 if report["status"] == "failed" else 0
+    return 1 if report["status"] in ("error", "failed", "partial_failure") else 0
 
 
 if __name__ == "__main__":

@@ -89,6 +89,46 @@ class TraceRecord:
     source_format: str = "D"
 
 
+_MAX_NUM_CHARS = 100
+_ASCII_INT_RE = re.compile(r"^[+-]?[0-9]+$")
+
+
+def _safe_int(val: Any) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        return int(val) if math.isfinite(val) else None
+    if isinstance(val, str):
+        s = val.strip()
+        if not s or len(s) > _MAX_NUM_CHARS or _ASCII_INT_RE.match(s) is None:
+            return None
+        try:
+            return int(s)
+        except (ValueError, OverflowError):
+            return None
+    return None
+
+
+def _safe_float(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        f = float(val)
+        return f if math.isfinite(f) else None
+    if isinstance(val, str):
+        s = val.strip()
+        if not s or len(s) > _MAX_NUM_CHARS:
+            return None
+        try:
+            f = float(s)
+        except (ValueError, OverflowError):
+            return None
+        return f if math.isfinite(f) else None
+    return None
+
+
 def _parse_done_line(
     body: str,
     pending_resume: int | None,
@@ -105,35 +145,47 @@ def _parse_done_line(
             pos.append(tok)
     if len(pos) < 8:
         return None
-    try:
-        gen_tokens = int(pos[0])
-        prompt_tokens = int(pos[1])
-        read_ms = float(pos[2])
-        decode_ms = float(pos[3])
-        finish = pos[4]
-        draft_acc = int(pos[5])
-        draft_off = int(pos[6])
-        reused_tokens = int(pos[7])
-    except ValueError:
+    gen_tokens = _safe_int(pos[0])
+    prompt_tokens = _safe_int(pos[1])
+    read_ms = _safe_float(pos[2])
+    decode_ms = _safe_float(pos[3])
+    finish = pos[4]
+    draft_acc = _safe_int(pos[5])
+    draft_off = _safe_int(pos[6])
+    reused_tokens = _safe_int(pos[7])
+    if (
+        gen_tokens is None
+        or prompt_tokens is None
+        or read_ms is None
+        or decode_ms is None
+        or draft_acc is None
+        or draft_off is None
+        or reused_tokens is None
+    ):
         return None
     if pending_resume is not None and reused_tokens == 0 and pending_resume > 0:
         reused_tokens = pending_resume
     # generate.cpp:21191 puts read_n at positional index 13 when all standard fields are present.
     if len(pos) >= 14:
-        try:
-            read_tokens = int(pos[13])
-        except ValueError:
-            read_tokens = max(0, prompt_tokens - reused_tokens)
+        parsed_read = _safe_int(pos[13])
+        read_tokens = parsed_read if parsed_read is not None else max(0, prompt_tokens - reused_tokens)
     else:
         read_tokens = max(0, prompt_tokens - reused_tokens)
     prefill_tok_s = (1000.0 * read_tokens / read_ms) if read_ms > 0.0 else 0.0
     decode_tok_s = (1000.0 * gen_tokens / decode_ms) if decode_ms > 0.0 else 0.0
-    chunk_tok = int(kv["chunk"]) if "chunk" in kv and kv["chunk"].lstrip("-").isdigit() else None
-    exp_streamed = (
-        int(kv["experts_streamed"])
-        if "experts_streamed" in kv and kv["experts_streamed"].lstrip("-").isdigit()
-        else None
-    )
+
+    chunk_tok: int | None = None
+    if "chunk" in kv:
+        chunk_tok = _safe_int(kv["chunk"])
+        if chunk_tok is None:
+            return None
+
+    exp_streamed: int | None = None
+    if "experts_streamed" in kv:
+        exp_streamed = _safe_int(kv["experts_streamed"])
+        if exp_streamed is None:
+            return None
+
     return TraceRecord(
         prompt_tokens=prompt_tokens,
         reused_tokens=reused_tokens,
@@ -157,42 +209,68 @@ def _parse_done_line(
 def _parse_json_line(line: str) -> TraceRecord | None:
     try:
         obj = json.loads(line)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(obj, dict):
         return None
     if "prompt_tokens" not in obj or "reused_tokens" not in obj:
         return None
-    try:
-        prompt_tokens = int(obj["prompt_tokens"])
-        reused_tokens = int(obj["reused_tokens"])
-        read_tokens = (
-            int(obj["read_tokens"])
-            if obj.get("read_tokens") is not None
-            else max(0, prompt_tokens - reused_tokens)
-        )
-        read_ms = float(obj.get("read_ms", 0.0))
-        gen_tokens = int(obj.get("gen_tokens", 0))
-        decode_ms = float(obj.get("decode_ms", 0.0))
-    except (TypeError, ValueError):
+    prompt_tokens = _safe_int(obj.get("prompt_tokens"))
+    reused_tokens = _safe_int(obj.get("reused_tokens"))
+    if prompt_tokens is None or reused_tokens is None:
         return None
-    prefill_tok_s = (
-        float(obj["prefill_tok_s"])
-        if isinstance(obj.get("prefill_tok_s"), (int, float))
-        else ((1000.0 * read_tokens / read_ms) if read_ms > 0.0 else 0.0)
-    )
-    decode_tok_s = (
-        float(obj["decode_tok_s"])
-        if isinstance(obj.get("decode_tok_s"), (int, float))
-        else ((1000.0 * gen_tokens / decode_ms) if decode_ms > 0.0 else 0.0)
-    )
+
+    if obj.get("read_tokens") is not None:
+        read_tokens = _safe_int(obj.get("read_tokens"))
+        if read_tokens is None:
+            return None
+    else:
+        read_tokens = max(0, prompt_tokens - reused_tokens)
+
+    read_ms = _safe_float(obj.get("read_ms", 0.0))
+    gen_tokens = _safe_int(obj.get("gen_tokens", 0))
+    decode_ms = _safe_float(obj.get("decode_ms", 0.0))
+    if read_ms is None or gen_tokens is None or decode_ms is None:
+        return None
+
+    if obj.get("prefill_tok_s") is not None:
+        prefill_tok_s = _safe_float(obj.get("prefill_tok_s"))
+        if prefill_tok_s is None:
+            return None
+    else:
+        prefill_tok_s = (1000.0 * read_tokens / read_ms) if read_ms > 0.0 else 0.0
+
+    if obj.get("decode_tok_s") is not None:
+        decode_tok_s = _safe_float(obj.get("decode_tok_s"))
+        if decode_tok_s is None:
+            return None
+    else:
+        decode_tok_s = (1000.0 * gen_tokens / decode_ms) if decode_ms > 0.0 else 0.0
+
     raw_cancel = obj.get("cancelled", False)
     cancelled: bool | None = raw_cancel if (raw_cancel is None or isinstance(raw_cancel, bool)) else bool(raw_cancel)
-    draft_acc = int(obj["draft_accepted"]) if isinstance(obj.get("draft_accepted"), int) else None
-    draft_off = int(obj["draft_offered"]) if isinstance(obj.get("draft_offered"), int) else None
+
+    draft_acc: int | None = None
+    if obj.get("draft_accepted") is not None:
+        draft_acc = _safe_int(obj.get("draft_accepted"))
+        if draft_acc is None:
+            return None
+    draft_off: int | None = None
+    if obj.get("draft_offered") is not None:
+        draft_off = _safe_int(obj.get("draft_offered"))
+        if draft_off is None:
+            return None
     is_tail = bool(obj.get("is_tail", False))
-    pin_tokens = int(obj["pin_tokens"]) if isinstance(obj.get("pin_tokens"), int) else None
-    edit_back = int(obj["edit_back_tokens"]) if isinstance(obj.get("edit_back_tokens"), int) else None
+    pin_tokens: int | None = None
+    if obj.get("pin_tokens") is not None:
+        pin_tokens = _safe_int(obj.get("pin_tokens"))
+        if pin_tokens is None:
+            return None
+    edit_back: int | None = None
+    if obj.get("edit_back_tokens") is not None:
+        edit_back = _safe_int(obj.get("edit_back_tokens"))
+        if edit_back is None:
+            return None
     return TraceRecord(
         prompt_tokens=prompt_tokens,
         reused_tokens=reused_tokens,
@@ -216,7 +294,7 @@ def _parse_json_line(line: str) -> TraceRecord | None:
 def parse_trace_lines(lines: Iterable[str]) -> tuple[list[TraceRecord], int]:
     """Parse numeric Strata telemetry records from an iterable of text lines.
 
-    Returns `(records, unmatched_lines)`. Unrelated non-empty startup/info lines are ignored and
+    Returns `(records, unmatched_lines)`. Unrelated or malformed non-empty lines are ignored and
     counted in `unmatched_lines`.
     """
     records: list[TraceRecord] = []
@@ -232,66 +310,116 @@ def parse_trace_lines(lines: Iterable[str]) -> tuple[list[TraceRecord], int]:
         # Format A
         ma = _FMT_A_RE.search(line)
         if ma:
-            prompt_n = int(ma.group("prompt"))
-            reused_n = int(ma.group("reused"))
-            read_n = int(ma.group("read"))
-            fresh_n = int(ma.group("fresh")) if ma.group("fresh") is not None else read_n
-            records.append(
-                TraceRecord(
-                    prompt_tokens=prompt_n,
-                    reused_tokens=reused_n,
-                    read_tokens=read_n,
-                    read_ms=float(ma.group("read_ms")),
-                    prefill_tok_s=float(ma.group("pp")),
-                    gen_tokens=int(ma.group("gen")),
-                    decode_ms=float(ma.group("decode_ms")),
-                    decode_tok_s=float(ma.group("tg")),
-                    draft_accepted=int(ma.group("acc")) if ma.group("acc") is not None else None,
-                    draft_offered=int(ma.group("off")) if ma.group("off") is not None else None,
-                    checkpoints=int(ma.group("ckpt")) if ma.group("ckpt") is not None else None,
-                    fresh_tokens=fresh_n,
-                    cancelled=bool(ma.group("cancelled")),
-                    source_format="A",
-                )
+            prompt_n = _safe_int(ma.group("prompt"))
+            reused_n = _safe_int(ma.group("reused"))
+            read_n = _safe_int(ma.group("read"))
+            fresh_n = _safe_int(ma.group("fresh")) if ma.group("fresh") is not None else read_n
+            read_ms = _safe_float(ma.group("read_ms"))
+            pp = _safe_float(ma.group("pp"))
+            gen_n = _safe_int(ma.group("gen"))
+            decode_ms = _safe_float(ma.group("decode_ms"))
+            tg = _safe_float(ma.group("tg"))
+            acc_n = _safe_int(ma.group("acc")) if ma.group("acc") is not None else None
+            off_n = _safe_int(ma.group("off")) if ma.group("off") is not None else None
+            ckpt_n = _safe_int(ma.group("ckpt")) if ma.group("ckpt") is not None else None
+            opt_ok = (
+                (ma.group("fresh") is None or fresh_n is not None)
+                and (ma.group("acc") is None or acc_n is not None)
+                and (ma.group("off") is None or off_n is not None)
+                and (ma.group("ckpt") is None or ckpt_n is not None)
             )
+            if (
+                opt_ok
+                and prompt_n is not None
+                and reused_n is not None
+                and read_n is not None
+                and read_ms is not None
+                and pp is not None
+                and gen_n is not None
+                and decode_ms is not None
+                and tg is not None
+            ):
+                records.append(
+                    TraceRecord(
+                        prompt_tokens=prompt_n,
+                        reused_tokens=reused_n,
+                        read_tokens=read_n,
+                        read_ms=read_ms,
+                        prefill_tok_s=pp,
+                        gen_tokens=gen_n,
+                        decode_ms=decode_ms,
+                        decode_tok_s=tg,
+                        draft_accepted=acc_n,
+                        draft_offered=off_n,
+                        checkpoints=ckpt_n,
+                        fresh_tokens=fresh_n,
+                        cancelled=bool(ma.group("cancelled")),
+                        source_format="A",
+                    )
+                )
+                continue
+            unmatched += 1
             continue
 
         # Format B
         mb = _FMT_B_RE.search(line)
         if mb:
-            prompt_n = int(mb.group("prompt"))
-            reused_n = int(mb.group("reused"))
-            read_ms = float(mb.group("read_ms"))
-            total_ms = float(mb.group("total_ms"))
-            read_n = max(0, prompt_n - reused_n)
-            records.append(
-                TraceRecord(
-                    prompt_tokens=prompt_n,
-                    reused_tokens=reused_n,
-                    read_tokens=read_n,
-                    read_ms=read_ms,
-                    prefill_tok_s=float(mb.group("pp")),
-                    gen_tokens=int(mb.group("gen")),
-                    decode_ms=max(0.0, total_ms - read_ms),
-                    decode_tok_s=float(mb.group("tg")),
-                    fresh_tokens=read_n,
-                    cancelled=None,
-                    source_format="B",
+            prompt_n = _safe_int(mb.group("prompt"))
+            reused_n = _safe_int(mb.group("reused"))
+            read_ms = _safe_float(mb.group("read_ms"))
+            total_ms = _safe_float(mb.group("total_ms"))
+            pp = _safe_float(mb.group("pp"))
+            gen_n = _safe_int(mb.group("gen"))
+            tg = _safe_float(mb.group("tg"))
+            if (
+                prompt_n is not None
+                and reused_n is not None
+                and read_ms is not None
+                and total_ms is not None
+                and pp is not None
+                and gen_n is not None
+                and tg is not None
+            ):
+                read_n = max(0, prompt_n - reused_n)
+                records.append(
+                    TraceRecord(
+                        prompt_tokens=prompt_n,
+                        reused_tokens=reused_n,
+                        read_tokens=read_n,
+                        read_ms=read_ms,
+                        prefill_tok_s=pp,
+                        gen_tokens=gen_n,
+                        decode_ms=max(0.0, total_ms - read_ms),
+                        decode_tok_s=tg,
+                        fresh_tokens=read_n,
+                        cancelled=None,
+                        source_format="B",
+                    )
                 )
-            )
+                continue
+            unmatched += 1
             continue
 
         # Format C
         mr = _FMT_C_RESUME_RE.match(line)
         if mr:
-            pending_resume = int(mr.group("reused"))
-            pending_pp = []
+            resumed = _safe_int(mr.group("reused"))
+            if resumed is not None:
+                pending_resume = resumed
+                pending_pp = []
+                continue
+            unmatched += 1
             continue
         mp = _FMT_C_PP_RE.match(line)
         if mp:
-            pending_pp.append(
-                (int(mp.group("pos")), int(mp.group("total")), float(mp.group("ms")), float(mp.group("tok_s")))
-            )
+            pos_n = _safe_int(mp.group("pos"))
+            tot_n = _safe_int(mp.group("total"))
+            ms_f = _safe_float(mp.group("ms"))
+            tok_s_f = _safe_float(mp.group("tok_s"))
+            if pos_n is not None and tot_n is not None and ms_f is not None and tok_s_f is not None:
+                pending_pp.append((pos_n, tot_n, ms_f, tok_s_f))
+                continue
+            unmatched += 1
             continue
         md = _FMT_C_DONE_RE.match(line)
         if md:
@@ -609,6 +737,8 @@ def replay_checkpoint_cache(
     pin_prefixes: set[int] | None = None,
 ) -> dict[str, Any]:
     """Replay checkpoint chain retention on trace prompt lengths under lru / spread policies."""
+    if cap < 1:
+        raise ValueError(f"cap must be >= 1, got {cap}")
     pins = set(pin_prefixes or ())
     policies = ("lru", "spread") if policy == "compare" else (policy,)
     results: dict[str, Any] = {}
@@ -888,6 +1018,27 @@ def main(argv: list[str] | None = None) -> int:
     ap = build_arg_parser()
     args = ap.parse_args(argv)
 
+    if args.cache_slots < 1:
+        print(f"error: --cache-slots must be >= 1 (got {args.cache_slots})", file=sys.stderr)
+        return 2
+    if args.max_chunk < 1:
+        print(f"error: --max-chunk must be >= 1 (got {args.max_chunk})", file=sys.stderr)
+        return 2
+    if args.stream_floor < 0 or args.short_read < 0 or args.long_prompt_min < 0 or args.decode_min < 0:
+        print("error: token thresholds must be >= 0", file=sys.stderr)
+        return 2
+
+    pin_set: set[int] = set()
+    for raw_pin in args.pin_prefix:
+        for tok in raw_pin.split(","):
+            tok = tok.strip()
+            if tok:
+                val = _safe_int(tok)
+                if val is None or val < 0:
+                    print(f"error: invalid --pin-prefix integer: {tok!r}", file=sys.stderr)
+                    return 2
+                pin_set.add(val)
+
     all_lines: list[str] = []
     for p in args.inputs:
         if str(p) == "-":
@@ -902,13 +1053,6 @@ def main(argv: list[str] | None = None) -> int:
     if not records:
         print(f"error: no parseable trace records found ({unmatched} unmatched lines)", file=sys.stderr)
         return 1
-
-    pin_set: set[int] = set()
-    for raw_pin in args.pin_prefix:
-        for tok in raw_pin.split(","):
-            tok = tok.strip()
-            if tok:
-                pin_set.add(int(tok))
 
     rep = analyze_records(
         records,

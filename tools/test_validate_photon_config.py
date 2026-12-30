@@ -285,6 +285,27 @@ class LaunchProfileSchemaAndValidatorTests(unittest.TestCase):
         self.assertEqual(r["errors"], [])
         self.assertTrue(any("bind_host" in w for w in r["warnings"]))
 
+    def test_m3_backend_inference_word_boundary_arc_detection(self) -> None:
+        base = _make_clean_synthetic_profile()
+        del base["hardware_profile"]["backend"]
+
+        cases = [
+            ("24 GB RTX 4090 (Ada Lovelace architecture)", "cuda", 250),
+            ("32 GB AMD Instinct MI100 (Arcturus)", "hip", 250),
+            ("16 GB Example Search GPU", "cuda", 250),
+            ("12 GB RTX 5070 (GDDR7, sm_120)", "cuda", 250),
+            ("8 GB Intel Arc A750", "sycl", 471),
+            ("12 GB Arc B580", "sycl", 471),
+            ("Apple M4 Max 64 GB", "metal", 250),
+        ]
+        for gpu_str, exp_backend, exp_gap in cases:
+            c = copy.deepcopy(base)
+            c["hardware_profile"]["gpu"] = gpu_str
+            c["hardware_profile"]["vram_gib"] = 24
+            r = vpc.validate_profile(c, example_mode=True)
+            self.assertEqual(r["hardware_fit"]["backend_inferred"], exp_backend, gpu_str)
+            self.assertEqual(r["hardware_fit"]["vram"]["driver_gap_mib"], exp_gap, gpu_str)
+
     def test_readme_subsection_3_present(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("configs/launch-profile.schema.json", readme)

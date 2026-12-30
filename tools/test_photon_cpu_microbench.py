@@ -8,6 +8,7 @@ import getpass
 import json
 import os
 import platform
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -122,6 +123,7 @@ class MicrobenchCrossPlatformStubTests(unittest.TestCase):
                 "if env.get('SP_FAIL_ARM') == arm:\n"
                 "    sys.stderr.write('simulated stub error\\n')\n"
                 "    sys.exit(3)\n"
+                "print('kq_cpu_bench: Synthetic Zen5 CPU (avx2 1, avx512 ' + ('0' if arm == 'avx2_forced' else '1') + '), 64 MB of blobs per format')\n"
                 "print('iq3_s/iq4_nl: 64 experts of 1.372 MB (88 MB)')\n"
                 "print(f'  nt 1 threads  1: {gbs:6.1f} GB/s of weights (0.050 ms per expert per thread)')\n"
                 "print(f'  nt 4 threads  4: {gbs*2:6.1f} GB/s of weights (0.025 ms per expert per thread)')\n",
@@ -143,6 +145,19 @@ class MicrobenchCrossPlatformStubTests(unittest.TestCase):
             json_out = tmp / "report.json"
             md_out = tmp / "report.md"
 
+            full_avx512_flags = {
+                "avx2",
+                "fma",
+                "f16c",
+                "bmi2",
+                "avx512f",
+                "avx512dq",
+                "avx512bw",
+                "avx512vl",
+                "avx512vbmi",
+                "avx512_vnni",
+                "avx512_vpopcntdq",
+            }
             res = mb.run_microbench(
                 bench_cmd=[sys.executable, str(stub)],
                 pairs=["iq3_s/iq4_nl"],
@@ -154,6 +169,7 @@ class MicrobenchCrossPlatformStubTests(unittest.TestCase):
                 part="gu",
                 sysfs_root=sysfs,
                 meminfo_path=meminfo,
+                cpu_flags=full_avx512_flags,
                 cooldown_c=60.0,
                 cooldown_timeout_s=0.05,
                 cooldown_poll_s=0.01,
@@ -210,6 +226,7 @@ class MicrobenchCrossPlatformStubTests(unittest.TestCase):
                     part="gu",
                     sysfs_root=sysfs,
                     meminfo_path=meminfo,
+                    cpu_flags=full_avx512_flags,
                 )
             finally:
                 if old_fail is None:
@@ -287,11 +304,249 @@ class MicrobenchCrossPlatformStubTests(unittest.TestCase):
             self.assertIs(out_sim["synthetic_pacer_sim"]["synthetic_not_measured"], True)
             self.assertIn("not a hardware measurement", out_sim["synthetic_pacer_sim"]["note"].lower())
 
+    def test_rc1_emulated_avx2_only_host_skips_avx512_arms_and_runtime_header_guard(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sp_mb_rc1_") as td:
+            tmp = Path(td)
+            order_log = tmp / "order.jsonl"
+            stub = tmp / "kq_avx2_only_stub.py"
+            stub.write_text(
+                "import json, os, sys\n"
+                f"log_path = {str(order_log)!r}\n"
+                "env = os.environ\n"
+                "if env.get('STRATA_FORCE_ISA') == 'avx2':\n"
+                "    arm = 'avx2_forced'\n"
+                "elif env.get('STRATA_NO_IQ512_VBMI') == '1':\n"
+                "    arm = 'avx512_no_vbmi'\n"
+                "elif env.get('STRATA_NO_ZEN5_ASM') == '1':\n"
+                "    arm = 'avx512_vbmi_cpp'\n"
+                "else:\n"
+                "    arm = 'zen5_asm'\n"
+                "with open(log_path, 'a', encoding='utf-8') as f:\n"
+                "    f.write(json.dumps({'arm': arm}) + '\\n')\n"
+                "print('kq_cpu_bench: Emulated AVX2 CPU (avx2 1, avx512 0), 64 MB of blobs per format')\n"
+                "print('iq3_s/iq4_nl: 64 experts of 1.372 MB (88 MB)')\n"
+                "print('  nt 1 threads  1:   19.5 GB/s of weights (0.052 ms per expert per thread)')\n",
+                encoding="utf-8",
+            )
+
+            # Part A: Pre-run host CPU ISA detection via synthetic /proc/cpuinfo (AVX2-only).
+            cpuinfo = tmp / "cpuinfo"
+            cpuinfo.write_text(
+                "processor\t: 0\nflags\t\t: fpu sse2 avx avx2 fma f16c bmi2\n",
+                encoding="utf-8",
+            )
+            res_cpuinfo = mb.run_microbench(
+                bench_cmd=[sys.executable, str(stub)],
+                pairs=["iq3_s/iq4_nl"],
+                threads=[1],
+                nts=[1],
+                mb=64,
+                rounds=2,
+                inner_reps=1,
+                part="gu",
+                cpuinfo_path=cpuinfo,
+                sysfs_root=tmp / "no_sys",
+                meminfo_path=tmp / "no_mem",
+            )
+            self.assertEqual(res_cpuinfo["status"], "ok")
+            self.assertFalse(res_cpuinfo["host_isa"]["avx512_strata_ok"])
+            self.assertTrue(res_cpuinfo["host_isa"]["avx2"])
+            # AVX-512 arms MUST NOT have been invoked at all.
+            executed = [json.loads(line)["arm"] for line in order_log.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(executed, ["avx2_forced", "avx2_forced"])
+            for avx512_arm in ("zen5_asm", "avx512_vbmi_cpp", "avx512_no_vbmi"):
+                avail = res_cpuinfo["arm_availability"][avx512_arm]
+                self.assertEqual(avail["status"], "skipped")
+                self.assertIn("host lacks required AVX-512 ISA", avail["reason"])
+                self.assertNotIn(avx512_arm, res_cpuinfo["results"]["iq3_s/iq4_nl|nt=1|threads=1"]["arms"])
+            avx2_entry = res_cpuinfo["results"]["iq3_s/iq4_nl|nt=1|threads=1"]["arms"]["avx2_forced"]
+            self.assertEqual(avx2_entry["effective_isa"], "avx2")
+            self.assertIsNone(avx2_entry["speedup_vs_no_asm"])
+            txt = mb.format_text(res_cpuinfo)
+            md = mb.format_markdown(res_cpuinfo)
+            self.assertIn("host lacks required AVX-512 ISA", txt)
+            self.assertIn("host lacks required AVX-512 ISA", md)
+
+            # Part B: Injectable cpu_flags (Cascade Lake: avx512f without avx512vbmi) also skips AVX-512 arms.
+            order_log.unlink()
+            res_injected = mb.run_microbench(
+                bench_cmd=[sys.executable, str(stub)],
+                pairs=["iq3_s/iq4_nl"],
+                threads=[1],
+                nts=[1],
+                mb=64,
+                rounds=1,
+                inner_reps=1,
+                part="gu",
+                cpu_flags={"avx2", "fma", "f16c", "avx512f", "avx512bw", "avx512vl", "avx512_vnni"},
+                sysfs_root=tmp / "no_sys",
+                meminfo_path=tmp / "no_mem",
+            )
+            self.assertEqual(res_injected["status"], "ok")
+            self.assertEqual(res_injected["arm_availability"]["zen5_asm"]["status"], "skipped")
+            self.assertEqual(res_injected["arm_availability"]["avx512_vbmi_cpp"]["status"], "skipped")
+            self.assertEqual(res_injected["arm_availability"]["avx512_no_vbmi"]["status"], "skipped")
+
+            # Part C: Runtime kq_cpu_bench header guard when /proc/cpuinfo is absent (e.g., Windows/macOS
+            # or wrapper forcing STRATA_FORCE_ISA=avx2) and binary prints "(avx2 1, avx512 0)".
+            order_log.unlink()
+            res_runtime = mb.run_microbench(
+                bench_cmd=[sys.executable, str(stub)],
+                pairs=["iq3_s/iq4_nl"],
+                threads=[1],
+                nts=[1],
+                mb=64,
+                rounds=1,
+                inner_reps=1,
+                part="gu",
+                cpuinfo_path=tmp / "missing_cpuinfo",
+                sysfs_root=tmp / "no_sys",
+                meminfo_path=tmp / "no_mem",
+            )
+            self.assertEqual(res_runtime["status"], "ok")
+            cell_arms = res_runtime["results"]["iq3_s/iq4_nl|nt=1|threads=1"]["arms"]
+            self.assertEqual(list(cell_arms.keys()), ["avx2_forced"])
+            self.assertIsNone(cell_arms["avx2_forced"]["speedup_vs_no_asm"])
+            for avx512_arm in ("zen5_asm", "avx512_vbmi_cpp", "avx512_no_vbmi"):
+                avail = res_runtime["arm_availability"][avx512_arm]
+                self.assertEqual(avail["status"], "unavailable")
+                self.assertEqual(avail["observed_header_isa"], {"avx2": 1, "avx512": 0})
+                self.assertIn("avx512", avail["reason"].lower())
+            self.assertIn("unavailable", mb.format_text(res_runtime).lower())
+            self.assertIn("unavailable", mb.format_markdown(res_runtime).lower())
+
+    def test_rc2_fail_closed_on_zero_parsed_results(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sp_mb_rc2_") as td:
+            tmp = Path(td)
+            # Case 1: Mistyped pair (kq_cpu_bench exits 0 with "unknown types" and 0 result lines).
+            bad_pair_stub = tmp / "kq_bad_pair.py"
+            bad_pair_stub.write_text(
+                "print('kq_cpu_bench: Synthetic CPU (avx2 1, avx512 1), 64 MB of blobs per format')\n"
+                "print('iq3_s/iq4_mx: unknown types')\n",
+                encoding="utf-8",
+            )
+            cmd_str = (
+                subprocess.list2cmdline([sys.executable, str(bad_pair_stub)])
+                if os.name == "nt"
+                else shlex.join([sys.executable, str(bad_pair_stub)])
+            )
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools" / "photon_cpu_microbench.py"),
+                    "--bench-cmd",
+                    cmd_str,
+                    "--pairs",
+                    "iq3_s/iq4_mx",
+                    "--rounds",
+                    "1",
+                    "--threads",
+                    "1",
+                    "--nt",
+                    "1",
+                    "--mb",
+                    "64",
+                    "--cpu-flags",
+                    "avx2,avx512f,avx512bw,avx512vl,avx512_vnni,avx512vbmi",
+                    "--format",
+                    "json",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            out = json.loads(proc.stdout)
+            self.assertEqual(out["status"], "error")
+            self.assertEqual(out["error_kind"], "no_results")
+            self.assertEqual(out["results"], {})
+            self.assertEqual(len(out["failed"]), 4)
+            self.assertTrue(all(f["reason"] == "no_parsed_results" for f in out["failed"]))
+
+            # Case 2: Empty stdout with exit code 0 -> also fails closed.
+            empty_stub = tmp / "kq_empty.py"
+            empty_stub.write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+            empty_cmd = (
+                subprocess.list2cmdline([sys.executable, str(empty_stub)])
+                if os.name == "nt"
+                else shlex.join([sys.executable, str(empty_stub)])
+            )
+            proc_empty = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools" / "photon_cpu_microbench.py"),
+                    "--bench-cmd",
+                    empty_cmd,
+                    "--pairs",
+                    "iq3_s/iq4_nl",
+                    "--rounds",
+                    "1",
+                    "--threads",
+                    "1",
+                    "--nt",
+                    "1",
+                    "--cpu-flags",
+                    "avx2",
+                    "--format",
+                    "json",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc_empty.returncode, 0)
+            out_empty = json.loads(proc_empty.stdout)
+            self.assertEqual(out_empty["status"], "error")
+            self.assertEqual(out_empty["results"], {})
+            self.assertGreaterEqual(len(out_empty["failed"]), 1)
+
+            # Case 3: One arm prints 0 rows while others succeed -> still fails closed with status=="error".
+            one_empty_stub = tmp / "kq_one_empty.py"
+            one_empty_stub.write_text(
+                "import os\n"
+                "print('kq_cpu_bench: Synthetic CPU (avx2 1, avx512 1), 64 MB of blobs per format')\n"
+                "if os.environ.get('STRATA_NO_ZEN5_ASM') == '1' and os.environ.get('STRATA_NO_IQ512_VBMI') != '1':\n"
+                "    raise SystemExit(0)\n"
+                "print('iq3_s/iq4_nl: 64 experts of 1.372 MB (88 MB)')\n"
+                "print('  nt 1 threads  1:   30.0 GB/s of weights (0.040 ms per expert per thread)')\n",
+                encoding="utf-8",
+            )
+            part_cmd = (
+                subprocess.list2cmdline([sys.executable, str(one_empty_stub)])
+                if os.name == "nt"
+                else shlex.join([sys.executable, str(one_empty_stub)])
+            )
+            proc_part = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools" / "photon_cpu_microbench.py"),
+                    "--bench-cmd",
+                    part_cmd,
+                    "--pairs",
+                    "iq3_s/iq4_nl",
+                    "--rounds",
+                    "1",
+                    "--threads",
+                    "1",
+                    "--nt",
+                    "1",
+                    "--cpu-flags",
+                    "avx2,avx512f,avx512bw,avx512vl,avx512_vnni,avx512vbmi",
+                    "--format",
+                    "json",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc_part.returncode, 0)
+            out_part = json.loads(proc_part.stdout)
+            self.assertEqual(out_part["status"], "error")
+            self.assertTrue(any(f["arm"] == "avx512_vbmi_cpp" and f["reason"] == "no_parsed_results" for f in out_part["failed"]))
+
     def test_readme_subsection_5_present(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("tools/photon_cpu_microbench.py", readme)
         self.assertIn("kq_cpu_bench", readme)
         self.assertIn("--include-pacer-sim", readme)
+        self.assertIn("zen5_asm", readme)
 
 
 if __name__ == "__main__":

@@ -433,9 +433,25 @@ void run_leg_a_exact_dyadic() {
 // Leg B: New Fused Types {16, 17}, Superblock/Tile Boundaries & Degenerate Edges
 // -----------------------------------------------------------------------------
 void run_leg_b_boundaries_and_edges() {
+    const bool ggml_avx2 =
+#if defined(STRATA_TEST_GGML_WITHOUT_AVX2)
+        false;
+#else
+        (ggml_cpu_has_avx2() != 0 && ggml_cpu_has_fma() != 0);
+#endif
     if (!cpu::cpu_avx512_ok() || !cpu::pq::flavour_avx2()) {
         std::printf("[Leg B] SKIPPED (requires cpu_avx512_ok() && pq::flavour_avx2())\n");
         return;
+    }
+#if !defined(STRATA_OWN_CPU_QUANT)
+    if (!ggml_avx2) {
+        std::printf("[Leg B] SKIPPED (linked ggml-cpu lacks AVX2/FMA)\n");
+        return;
+    }
+#endif
+    if (!ggml_avx2) {
+        std::printf("[Leg B] note: linked ggml-cpu lacks AVX2/FMA (STRATA_ISA_FLOOR build); "
+                    "verifying iq512_fused_gu_rows against strata::quant Arith::Avx2\n");
     }
     std::printf("[Leg B] Fused types {16,17,18,21,22}, nb={1,16,17}, nt={1,4,8,9,16,17}, spans & degenerate edges\n");
 
@@ -498,17 +514,24 @@ void run_leg_b_boundaries_and_edges() {
                 for (int r = 0; r < rows; ++r) {
                     const uint8_t* wg = blob.data() + (size_t) r * rb;
                     const uint8_t* wu = blob.data() + up_off + (size_t) r * rb;
-                    float g_gg = 0.0f, u_gg = 0.0f;
-                    tr_ggml->vec_dot(n, &g_gg, 0, wg, 0, ap[t], 0, 1);
-                    tr_ggml->vec_dot(n, &u_gg, 0, wu, 0, ap[t], 0, 1);
 #if defined(STRATA_OWN_CPU_QUANT)
                     float g_a2 = 0.0f, u_a2 = 0.0f;
                     k_avx2->fn(n, &g_a2, wg, ap[t]);
                     k_avx2->fn(n, &u_a2, wu, ap[t]);
-                    CHECK(bits_equal(g_gg, g_a2));
-                    CHECK(bits_equal(u_gg, u_a2));
-#endif
+                    if (ggml_avx2) {
+                        float g_gg = 0.0f, u_gg = 0.0f;
+                        tr_ggml->vec_dot(n, &g_gg, 0, wg, 0, ap[t], 0, 1);
+                        tr_ggml->vec_dot(n, &u_gg, 0, wu, 0, ap[t], 0, 1);
+                        CHECK(bits_equal(g_gg, g_a2));
+                        CHECK(bits_equal(u_gg, u_a2));
+                    }
+                    ref[(size_t) t * rows + r] = swiglu(g_a2, u_a2);
+#else
+                    float g_gg = 0.0f, u_gg = 0.0f;
+                    tr_ggml->vec_dot(n, &g_gg, 0, wg, 0, ap[t], 0, 1);
+                    tr_ggml->vec_dot(n, &u_gg, 0, wu, 0, ap[t], 0, 1);
                     ref[(size_t) t * rows + r] = swiglu(g_gg, u_gg);
+#endif
                 }
             }
 
@@ -589,17 +612,24 @@ void run_leg_b_boundaries_and_edges() {
                     for (int r = 0; r < edge_rows; ++r) {
                         const uint8_t* wg = blob.data() + (size_t) r * rb;
                         const uint8_t* wu = blob.data() + up_off + (size_t) r * rb;
-                        float g_gg = 0.0f, u_gg = 0.0f;
-                        tr_ggml->vec_dot(n, &g_gg, 0, wg, 0, ap[t], 0, 1);
-                        tr_ggml->vec_dot(n, &u_gg, 0, wu, 0, ap[t], 0, 1);
 #if defined(STRATA_OWN_CPU_QUANT)
                         float g_a2 = 0.0f, u_a2 = 0.0f;
                         k_avx2->fn(n, &g_a2, wg, ap[t]);
                         k_avx2->fn(n, &u_a2, wu, ap[t]);
-                        CHECK(bits_equal(g_gg, g_a2));
-                        CHECK(bits_equal(u_gg, u_a2));
-#endif
+                        if (ggml_avx2) {
+                            float g_gg = 0.0f, u_gg = 0.0f;
+                            tr_ggml->vec_dot(n, &g_gg, 0, wg, 0, ap[t], 0, 1);
+                            tr_ggml->vec_dot(n, &u_gg, 0, wu, 0, ap[t], 0, 1);
+                            CHECK(bits_equal(g_gg, g_a2));
+                            CHECK(bits_equal(u_gg, u_a2));
+                        }
+                        ref[(size_t) t * edge_rows + r] = swiglu(g_a2, u_a2);
+#else
+                        float g_gg = 0.0f, u_gg = 0.0f;
+                        tr_ggml->vec_dot(n, &g_gg, 0, wg, 0, ap[t], 0, 1);
+                        tr_ggml->vec_dot(n, &u_gg, 0, wu, 0, ap[t], 0, 1);
                         ref[(size_t) t * edge_rows + r] = swiglu(g_gg, u_gg);
+#endif
                     }
                 }
 

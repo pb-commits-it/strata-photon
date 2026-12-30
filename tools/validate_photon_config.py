@@ -209,11 +209,11 @@ def _infer_backend(hw: dict[str, Any]) -> str:
     if isinstance(explicit, str) and explicit:
         return explicit.lower()
     gpu_low = str(hw.get("gpu", "")).lower()
-    if "apple" in gpu_low or "metal" in gpu_low:
+    if re.search(r"\b(apple|metal)\b", gpu_low):
         return "metal"
-    if "intel" in gpu_low or "arc" in gpu_low or "sycl" in gpu_low:
+    if re.search(r"\b(intel|arc|sycl)\b", gpu_low):
         return "sycl"
-    if "radeon" in gpu_low or "rocm" in gpu_low or "rx " in gpu_low or "gfx" in gpu_low:
+    if re.search(r"\b(radeon|rocm|instinct|amd)\b|\brx\s*\d+|\bgfx\d+", gpu_low):
         return "hip"
     return "cuda"
 

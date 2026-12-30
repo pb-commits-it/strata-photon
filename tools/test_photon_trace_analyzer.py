@@ -304,6 +304,66 @@ class TraceParserAndAnalyticsTests(unittest.TestCase):
         self.assertIn("equal_cut_rule.hpp", readme)
         self.assertIn("conv_cache.hpp", readme)
 
+    def test_m4_malformed_numbers_and_cli_args_handled_gracefully(self) -> None:
+        huge_int = "9" * 5000
+        malformed_lines = [
+            # Valid line mixed in so we confirm parser recovers and keeps valid rows.
+            "strata serve: prompt 1000 tokens = 200 reused + 800 read in 400 ms (2000.0 tok/s), "
+            "50 generated in 500 ms (100.0 tok/s), drafts accepted 30 of 50, 2 checkpoints",
+            # Format C DONE with malformed chunk=--5 and unicode superscript chunk=²
+            "DONE 50 1000 400.0 500.0 stop 30 50 200 0 0 0 0 0.0 800 0 chunk=--5 experts_streamed=10",
+            "DONE 50 1000 400.0 500.0 stop 30 50 200 0 0 0 0 0.0 800 0 chunk=\u00b2 experts_streamed=10",
+            # Multi-dot floats in Format A, Format B, and Format C PP
+            "strata serve: prompt 1000 tokens = 0 reused + 1000 read in 1.2.3 ms (2000.0 tok/s), "
+            "50 generated in 500 ms (100.0 tok/s)",
+            "[strata] request prompt 1000 cached 0 output 50 prompt_read 1.2.3 ms total 500 ms "
+            "prefill 2000.0 tok/s decode 100.0 tok/s",
+            "PP 500 1000 1.2.3 2000.0",
+            # Infinity / NaN in JSONL numeric fields
+            '{"prompt_tokens": Infinity, "reused_tokens": 0, "read_ms": 100.0, "gen_tokens": 10, "decode_ms": 100.0}',
+            '{"prompt_tokens": 1000, "reused_tokens": 0, "read_ms": NaN, "gen_tokens": 10, "decode_ms": 100.0}',
+            # 5000-digit integer (exceeds Python int_max_str_digits=4300) in Format A and JSONL
+            f"strata serve: prompt {huge_int} tokens = 0 reused + 100 read in 10 ms (1000.0 tok/s), "
+            "10 generated in 100 ms (100.0 tok/s)",
+            f'{{"prompt_tokens": {huge_int}, "reused_tokens": 0, "read_ms": 10.0, "gen_tokens": 10, "decode_ms": 100.0}}',
+        ]
+        recs, unmatched = pta.parse_trace_lines(malformed_lines)
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0].prompt_tokens, 1000)
+        self.assertEqual(unmatched, len(malformed_lines) - 1)
+
+        with tempfile.TemporaryDirectory(prefix="sp_trace_m4_") as td:
+            log = Path(td) / "valid.log"
+            log.write_text(malformed_lines[0] + "\n", encoding="utf-8")
+
+            # --pin-prefix abc -> clean CLI error (exit 2), no Python traceback.
+            res_pin = subprocess.run(
+                [sys.executable, str(ROOT / "tools" / "photon_trace_analyzer.py"), str(log), "--pin-prefix", "abc"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_pin.returncode, 2)
+            self.assertNotIn("Traceback", res_pin.stderr)
+            self.assertIn("--pin-prefix", res_pin.stderr)
+
+            # --cache-slots -3 and 0 -> clean CLI error (exit 2), no IndexError traceback.
+            for bad_slots in ("-3", "0"):
+                res_slots = subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "tools" / "photon_trace_analyzer.py"),
+                        str(log),
+                        "--cache-replay",
+                        "--cache-slots",
+                        bad_slots,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res_slots.returncode, 2, bad_slots)
+                self.assertNotIn("Traceback", res_slots.stderr)
+                self.assertIn("--cache-slots", res_slots.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
