@@ -464,6 +464,17 @@ if(STRATA_BUILD_TESTS)
       add_test(NAME zen5_iq_gu_parity_test_no_vbmi COMMAND ${CMAKE_COMMAND} -E env STRATA_NO_IQ512_VBMI=1 $<TARGET_FILE:zen5_iq_gu_parity_test>)
       set_tests_properties(zen5_iq_gu_parity_test zen5_iq_gu_parity_test_no_asm zen5_iq_gu_parity_test_no_vbmi
                            PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+      add_executable(photon_isa_parity_test tests/core/photon_isa_parity_test.cpp)
+      target_link_libraries(photon_isa_parity_test PRIVATE strata_kernels_cpu)
+      target_include_directories(photon_isa_parity_test PRIVATE third_party/ggml)
+      add_test(NAME photon_isa_parity_test COMMAND photon_isa_parity_test)
+      add_test(NAME photon_isa_parity_test_avx2 COMMAND ${CMAKE_COMMAND} -E env STRATA_FORCE_ISA=avx2 $<TARGET_FILE:photon_isa_parity_test>)
+      add_test(NAME photon_isa_parity_test_no_asm COMMAND ${CMAKE_COMMAND} -E env STRATA_NO_ZEN5_ASM=1 $<TARGET_FILE:photon_isa_parity_test>)
+      add_test(NAME photon_isa_parity_test_no_vbmi COMMAND ${CMAKE_COMMAND} -E env STRATA_NO_IQ512_VBMI=1 $<TARGET_FILE:photon_isa_parity_test>)
+      add_test(NAME photon_isa_parity_test_scalar COMMAND ${CMAKE_COMMAND} -E env STRATA_FORCE_ISA=sse $<TARGET_FILE:photon_isa_parity_test>)
+      set_tests_properties(photon_isa_parity_test photon_isa_parity_test_avx2
+                           photon_isa_parity_test_no_asm photon_isa_parity_test_no_vbmi
+                           photon_isa_parity_test_scalar PROPERTIES TIMEOUT 180)
     endif()
   endif()
 

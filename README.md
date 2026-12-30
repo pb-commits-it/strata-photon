@@ -164,6 +164,20 @@ python3 tools/validate_photon_config.py configs/strata-q8g-128k-lossless.example
 python3 -m pytest -q -p no:cacheprovider tools/test_validate_photon_config.py
 ```
 
+### 4. Deduplicated Zen 5 / AVX2 / Scalar `0.000 ULP` Kernel Parity Expansion
+
+- **Dedicated parity binary ([`tests/core/photon_isa_parity_test.cpp`](tests/core/photon_isa_parity_test.cpp)):** Complements the existing CPU parity targets (`iq_avx2_parity`, `q8k_quant_parity`, `iq_avx1_parity`, `iq512_gather_parity`, `native_arithmetic_parity` [`8` CTest modes], and `zen5_iq_gu_parity_test` [`3` CTest modes, untouched]) across three deduplicated legs:
+  - **Leg A (Exact-dyadic cross-contract `0.000 ULP` identity):** Runtime-asserts the `< 2^24` exact-FP32 bound per row and proves `std::memcmp == 0` linking `strata::quant::dot_kernel(..., Arith::Generic, Isa::Scalar)` == `dot_kernel(..., Arith::Avx2, Isa::Avx2)` == `iq256x_rows` / `iq256_gu_rows_exact_one` == `iq128_gu_rows` / `iq128_down_rows` == `iq512_fused_gu_rows` / `iq512_reference_gu_rows` / `q50_512_down_rows` == `ggml-cpu` `vec_dot` across Gate+Up `{16, 17, 18, 21, 22}` (`n in {256, 512, 2560}`) and Down `{20, 6, 42}` (`n in {64, 640}`).
+  - **Leg B (New fused types, tile boundaries & degenerate edges):** Covers fused AVX-512 types `{16 (IQ2_XXS), 17 (IQ2_XS)}` alongside `{18, 21, 22}` across `nb in {1, 16, 17}` (`n in {256, 4096, 4352}`, crossing the ASM `sb_arr[16]` upper bound into C++ fallback), `nt in {1, 4, 8, 9, 16, 17}` (`t_chunk += 16` boundary), singleton/odd row spans with `-777.25f` sentinel guards, and zero/negative/saturated degenerate edges at `0.000 ULP` within `Arith::Avx2`.
+  - **Leg C (Forced-scalar fallback dispatch proof):** Under `STRATA_FORCE_ISA=sse`, verifies Strata's ISA probes (`cpu_avx512_ok`, `cpu_avx2_ok`, `cpu_avx1_ok`, `zen5_iq_asm_supported`) are capped and `native_gu_rows` / `native_down_rows` match `Arith::Generic` (`STRATA_OWN_CPU_QUANT=ON`) or `ggml-cpu` (`OFF`) across `{16, 17, 18, 21, 22} x {20, 6, 42}`, `nt = 1..8`.
+- **CTest matrix delta & CI scope:** `cpu-check` gains `+1` test (`nvme_pacer_fsm_test`), while `cpu-check-native` gains `+6` tests total (`nvme_pacer_fsm_test` plus `photon_isa_parity_test`, `_avx2`, `_no_asm`, `_no_vbmi`, and `_scalar`; timeout `180 s`). All 5 modes measured `PASS (0.000 ULP)` directly via GCC 13.3.0 on Linux x86-64 Zen 5 (`9–81 ms` per mode; `tools/check_isa_guard.py` reported `0` violations on `libstrata_kernels_cpu.a`). Note that `.github/workflows/check.yml` (`cpu-check`) and `backends.yml` (`STRATA_BUILD_TESTS=OFF`) do not build `photon_isa_parity_test`.
+
+```bash
+cmake --preset cpu-check-native
+cmake --build --preset cpu-check-native --target photon_isa_parity_test zen5_iq_gu_parity_test
+ctest --preset cpu-check-native -R 'photon_isa_parity|zen5_iq_gu_parity|isa_guard_check' --parallel 4 --timeout 300 --output-on-failure
+```
+
 ---
 
 <a id="models"></a>
