@@ -178,6 +178,17 @@ cmake --build --preset cpu-check-native --target photon_isa_parity_test zen5_iq_
 ctest --preset cpu-check-native -R 'photon_isa_parity|zen5_iq_gu_parity|isa_guard_check' --parallel 4 --timeout 300 --output-on-failure
 ```
 
+### 5. Cross-Platform Interleaved CPU Throughput & Thermal-Governor Micro-Bench
+
+- **CLI ([`tools/photon_cpu_microbench.py`](tools/photon_cpu_microbench.py)):** Interleaves four ISA arms (`zen5_asm`, `avx512_vbmi_cpp`, `avx512_no_vbmi`, `avx2_forced`) via deterministic cyclic rotation (`arms[r % len:] + arms[:r % len]`) over `kq_cpu_bench` (and optionally `quant_bench` via `--include-quant-bench`), defaulting to `--part gu` across `iq3_s/iq4_nl,iq2_s/iq4_nl,iq3_xxs/iq4_nl` (`/iq4_nl` is a representative down-projection default) with `--inner-reps 1` so each outer round captures a true individual run.
+- **Thermal-governor telemetry & strict provenance separation:** Samples Linux CPU frequency governor, `scaling_cur_freq`, `k10temp`/`coretemp`/`zenpower`, NVMe Composite `temp1_input`, and `MemAvailable` (gracefully `null`/`unavailable` on non-Linux hosts), supports an optional between-round `--cooldown-c` gate, omits hostname/username and redacts repo/home paths in JSON/Markdown reports, reports `status: "not_run"` with build commands when binaries are absent (zero fabricated numbers), and keeps `--include-pacer-sim` OFF by default (when explicitly enabled, segregates the synthetic block with `"synthetic_not_measured": true`).
+
+```bash
+python3 tools/photon_cpu_microbench.py --dry-run --quick --format json
+python3 tools/photon_cpu_microbench.py --build-dir build/cpu-check-native --quick --format text
+python3 -m pytest -q -p no:cacheprovider tools/test_photon_cpu_microbench.py
+```
+
 ---
 
 <a id="models"></a>
